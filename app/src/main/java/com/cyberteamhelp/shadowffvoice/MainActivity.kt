@@ -116,7 +116,7 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this)
             .setTitle("👋 Shadow FF Voice-এ স্বাগতম!")
             .setMessage(
-                "৩ ধাপে শুরু করো (নিচে 🏠 হোম / 🎤 ভয়েস / ⚙️ সেটিংস ট্যাব আছে):\n\n" +
+                "৩ ধাপে শুরু করো (নিচে 🏠 হোম / 🎤 ভয়েস / 🔴 লাইভ / ⚙️ সেটিংস ট্যাব আছে):\n\n" +
                 "১) 🫧 ওভারলে চালু করো — পারমিশন চাইলে 'অন্য অ্যাপের উপরে দেখাও' অনুমতি দাও। গেম/কল/Messenger/imo/WhatsApp-এর উপরে লোগো বাবল ভেসে থাকবে।\n\n" +
                 "২) 🎭 প্রিসেট বেছে নাও (Cute Girl / Cartoon ইত্যাদি), তারপর যেকোনো ফ্রেজ কার্ডে ট্যাপ করলেই সেই ভয়েসে বাজবে। 🔴 Live Voice-এ নিজের কথা লিখে বা মাইকে বলেও শোনাতে পারবে।\n\n" +
                 "৩) 🎮 গেমে টিমকে শোনাতে Game Mic Mode: গেমের মাইক ON রেখে বাবল থেকে Game Mic চালু করে স্বাভাবিকভাবে কথা বলো — বদলানো ভয়েস স্পিকার দিয়ে বাজবে, গেমের মাইক সেটা ধরবে।\n\n" +
@@ -259,6 +259,7 @@ class MainActivity : Activity() {
         }
         val homeRoot = pageRoot()
         val voiceRoot = pageRoot()
+        val liveRoot = pageRoot()
         val settingsRoot = pageRoot()
         val root = homeRoot // header + overlay live on Home
 
@@ -300,7 +301,7 @@ class MainActivity : Activity() {
             Ui.bounce(tv, i * 140L)
         }
         root.addView(emojiRow)
-        root.addView(Ui.label(this, "MEHEBUB HASAN SHIMUL · CYBER TEAM HELP · v2.4.0", 11f, Ui.MUTED).apply {
+        root.addView(Ui.label(this, "MEHEBUB HASAN SHIMUL · CYBER TEAM HELP · v2.5.0", 11f, Ui.MUTED).apply {
             gravity = Gravity.CENTER; setPadding(0, Ui.dp(this@MainActivity, 6), 0, 0)
         })
 
@@ -332,14 +333,14 @@ class MainActivity : Activity() {
                 setMargins(0, 0, Ui.dp(this@MainActivity, 8), 0)
             }
             setOnClickListener {
-                Ui.pop(this); vibrate(); switchTab(1)
+                Ui.pop(this); vibrate(); switchTab(2)
                 if (LiveVoiceChanger.running && LiveVoiceChanger.gameMicMode) LiveVoiceChanger.stop()
                 else if (ensureMic("gamemic")) { LiveVoiceChanger.stop(); startChanger(true) }
             }
         })
         quickRow.addView(Ui.button(this, "🔴 Live Voice").apply {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            setOnClickListener { Ui.pop(this); vibrate(); switchTab(1) }
+            setOnClickListener { Ui.pop(this); vibrate(); switchTab(2) }
         })
         homeCard.addView(quickRow)
         homeCard.addView(Ui.label(this, "🎭 প্রিসেট প্রিভিউ", 14f, Ui.TEXT, true).apply {
@@ -398,6 +399,12 @@ class MainActivity : Activity() {
             11f, Ui.MUTED).apply { setPadding(0, Ui.dp(this@MainActivity, 8), 0, 0) })
         voiceRoot.addView(presetCard)
 
+        // Live page header
+        liveRoot.addView(Ui.label(this, "🔴 লাইভ", 20f, Color.WHITE, true).apply {
+            setPadding(0, 0, 0, Ui.dp(this@MainActivity, 4))
+        })
+        liveRoot.addView(Ui.label(this, "টাইপ করে বলো, চেপে ধরে কথা বলো, লাইভ গলা বদলাও, Game Mic চালাও।",
+            13f, Ui.MUTED))
         // Live Voice: type-to-speak, hold-to-talk, live changer
         val liveCard = Ui.card(this)
         liveCard.addView(Ui.label(this, "🔴 Live Voice — লাইভ কথা বলো", 17f, Ui.PINK, true))
@@ -521,7 +528,7 @@ class MainActivity : Activity() {
         liveCard.addView(Ui.label(this,
             "⚠️ সৎ তথ্য: নন-রুট ফোনে লাইভ বদলানো ভয়েস কল/গেমের মাইক লাইনে সরাসরি ঢোকানো যায় না — স্পিকারে বাজবে, কাছের মাইক ধরতে পারে। হেডফোন ছাড়া ফিডব্যাক হতে পারে। কোনো রেকর্ডিং সেভ বা আপলোড হয় না।",
             11f, Ui.MUTED).apply { setPadding(0, Ui.dp(this@MainActivity, 8), 0, 0) })
-        voiceRoot.addView(liveCard)
+        liveRoot.addView(liveCard)
 
         // Search
         val search = EditText(this).apply {
@@ -771,13 +778,13 @@ class MainActivity : Activity() {
             clipToOutline = true
         })
         devRow.addView(Ui.label(this,
-            "ডেভেলপার: MEHEBUB HASAN SHIMUL\nCYBER TEAM HELP · Shadow FF Voice v2.4.0",
+            "ডেভেলপার: MEHEBUB HASAN SHIMUL\nCYBER TEAM HELP · Shadow FF Voice v2.5.0",
             12f, Ui.MUTED).apply { setPadding(Ui.dp(this@MainActivity, 12), 0, 0, 0) })
         infoCard.addView(devRow)
         settingsRoot.addView(infoCard)
 
         pageViews.clear(); navBtns.clear()
-        listOf(homeRoot, voiceRoot, settingsRoot).forEach { page ->
+        listOf(homeRoot, voiceRoot, liveRoot, settingsRoot).forEach { page ->
             val sv = ScrollView(this).apply {
                 isFillViewport = true
                 layoutParams = FrameLayout.LayoutParams(
@@ -787,11 +794,11 @@ class MainActivity : Activity() {
             pageViews.add(sv)
             frame.addView(sv)
         }
-        // Bottom navigation: Home / Voice / Settings
+        // Bottom navigation: Home / Voice / Live / Settings
         val nav = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(Ui.dp(this@MainActivity, 12), Ui.dp(this@MainActivity, 10),
-                Ui.dp(this@MainActivity, 12), Ui.dp(this@MainActivity, 18))
+            setPadding(Ui.dp(this@MainActivity, 8), Ui.dp(this@MainActivity, 8),
+                Ui.dp(this@MainActivity, 8), Ui.dp(this@MainActivity, 14))
             background = Ui.bg(Color.argb(238, 10, 16, 40), Ui.dp(this@MainActivity, 26),
                 Color.parseColor("#2A3A6E"), 1)
             layoutParams = FrameLayout.LayoutParams(
@@ -801,10 +808,13 @@ class MainActivity : Activity() {
                     Ui.dp(this@MainActivity, 12), Ui.dp(this@MainActivity, 14))
             }
         }
-        listOf("🏠 হোম", "🎤 ভয়েস", "⚙️ সেটিংস").forEachIndexed { idx, label ->
+        listOf("🏠 হোম", "🎤 ভয়েস", "🔴 লাইভ", "⚙️ সেটিংস").forEachIndexed { idx, label ->
             val b = Ui.button(this, label, idx == currentTab).apply {
+                textSize = 12.5f; maxLines = 1
+                setPadding(Ui.dp(this@MainActivity, 4), Ui.dp(this@MainActivity, 11),
+                    Ui.dp(this@MainActivity, 4), Ui.dp(this@MainActivity, 11))
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    if (idx < 2) setMargins(0, 0, Ui.dp(this@MainActivity, 8), 0)
+                    if (idx < 3) setMargins(0, 0, Ui.dp(this@MainActivity, 6), 0)
                 }
                 setOnClickListener { Ui.pop(this); vibrate(); switchTab(idx) }
             }
@@ -1060,7 +1070,7 @@ class MainActivity : Activity() {
                 "৪) মেয়ে ভয়েস/কার্টুন প্রিসেট বেছে ফ্রেজ বাজাও — এগুলো অরিজিনাল স্টাইল, আসল চরিত্রের ভয়েস নয়।\n" +
                 "৫) সার্চ, পছন্দ (লং-প্রেস) আর সাম্প্রতিক দিয়ে দ্রুত খুঁজো।\n" +
                 "৬) নিজের mp3/wav/ogg ক্লিপ যোগ করে .sfvoice প্যাক বানিয়ে শেয়ার করো।\n" +
-                "৭) Live Voice: লিখে Speak, চেপে ধরে মাইকে বলা, আর Live Changer-এ নিজের গলা বদলে লাইভ শোনা যায় (হেডফোন ব্যবহার করো)।\n" +
+                "৭) 🔴 লাইভ ট্যাবে Live Voice: লিখে Speak, চেপে ধরে মাইকে বলা, আর Live Changer-এ নিজের গলা বদলে লাইভ শোনা যায় (হেডফোন ব্যবহার করো)।\n" +
                 "৮) 🎮 Game Mic Mode: গেমে মাইক ON রেখে বাবল থেকে Game Mic চালু করে স্বাভাবিকভাবে বলো — বদলানো ভয়েস স্পিকার দিয়ে বাজবে, গেমের মাইক সেটা ধরবে। স্পিকার খোলা রাখো, হেডফোন নয়।\n" +
                 "৯) বন্ধ করতে নোটিফিকেশনের Stop বা অ্যাপের বাটন ব্যবহার করো।\n\n" +
                 "মনে রেখো: সাউন্ড স্পিকার দিয়ে বাজে। নন-রুট ফোনে কল/গেমের মাইক লাইনে সরাসরি অডিও পাঠানো যায় না — কাছের মাইক ধরলে শোনা যাবে, ফলাফল ডিভাইসভেদে বদলায়।"
