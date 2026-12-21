@@ -389,6 +389,34 @@ class OverlayService : Service() {
         }
         liveRow.addView(changerChip)
         liveBox.addView(liveRow)
+        val gameRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; setPadding(0, Ui.dp(this@OverlayService, 8), 0, 0)
+        }
+        val gameChip = Ui.chip(this, "🎮 Game Mic", false)
+        gameChip.setOnClickListener {
+            if (LiveVoiceChanger.running && LiveVoiceChanger.gameMicMode) {
+                LiveVoiceChanger.stop()
+                gameChip.text = "🎮 Game Mic"
+                liveStatus.text = "Game Mic Mode বন্ধ।"
+            } else if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                liveStatus.text = "⚠️ আগে অ্যাপ খুলে Live Voice-এ মাইক পারমিশন দাও"
+            } else {
+                SoundEngine.stop(); LiveVoiceChanger.stop()
+                startForegroundWithType()
+                if (LiveVoiceChanger.start(this@OverlayService, true)) {
+                    gameChip.text = "🔴 Game Mic বন্ধ"
+                    changerChip.text = "🎧 Changer"
+                    liveStatus.text = "🎮 GAME MIC LIVE — গেম মাইক ON রাখো, স্বাভাবিকভাবে বলো, " +
+                        SoundEngine.preset.name + " ভয়েস স্পিকার থেকে গেম মাইক ধরবে"
+                    wave?.playing = true
+                } else liveStatus.text = "⚠️ মাইক খোলা যায়নি"
+            }
+        }
+        gameRow.addView(gameChip)
+        gameRow.addView(Ui.label(this,
+            "গেম মাইক ON + স্পিকার খোলা রাখো", 11f, Ui.MUTED).apply {
+            setPadding(Ui.dp(this@OverlayService, 8), Ui.dp(this@OverlayService, 6), 0, 0) })
+        liveBox.addView(gameRow)
         liveStatus.setPadding(0, Ui.dp(this@OverlayService, 6), 0, 0)
         liveBox.addView(liveStatus)
         val liveToggle = Ui.chip(this, "🔴 Live Voice খোলো", false).apply {
@@ -399,7 +427,7 @@ class OverlayService : Service() {
                 val open = liveBox.visibility != View.VISIBLE
                 liveBox.visibility = if (open) View.VISIBLE else View.GONE
                 text = if (open) "🔴 Live Voice বন্ধ করো" else "🔴 Live Voice খোলো"
-                if (!open) { LiveVoiceChanger.stop(); changerChip.text = "🎧 Changer" }
+                if (!open) { LiveVoiceChanger.stop(); changerChip.text = "🎧 Changer"; gameChip.text = "🎮 Game Mic" }
             }
         }
         root.addView(liveToggle)

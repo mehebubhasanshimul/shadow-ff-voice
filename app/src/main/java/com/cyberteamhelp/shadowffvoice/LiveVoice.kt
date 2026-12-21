@@ -7,7 +7,11 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.AudioTrack
+import android.media.AudioManager
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AutomaticGainControl
+import android.media.audiofx.NoiseSuppressor
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -32,6 +36,14 @@ object LiveVoiceChanger {
     @Volatile var level = 0f
         private set
     @Volatile var pitchFactor = 1.65f
+    /** Game Mic Mode: low-latency, loud speaker output + noise gate so the
+     *  game's own (already-on) microphone picks up the converted voice.
+     *  This is acoustic pickup, NOT injection into the game mic uplink. */
+    @Volatile var gameMicMode = false
+        private set
+    private var audioManager: AudioManager? = null
+    private var savedMusicVolume = -1
+    private var effects = mutableListOf<android.media.audiofx.AudioEffect>()
 
     private var thread: Thread? = null
     private val main = Handler(Looper.getMainLooper())
@@ -46,8 +58,9 @@ object LiveVoiceChanger {
 
     /** Returns false if the mic could not be opened (permission / busy). */
     @SuppressLint("MissingPermission")
-    fun start(ctx: Context): Boolean {
+    fun start(ctx: Context, gameMic: Boolean = false): Boolean {
         if (running) return true
+        gameMicMode = gameMic
         pitchFactor = (SoundEngine.preset.pitch * SoundEngine.pitch).coerceIn(0.4f, 2.4f)
         val sampleRate = 44100
         val minIn = AudioRecord.getMinBufferSize(
@@ -59,7 +72,7 @@ object LiveVoiceChanger {
             AudioRecord(
                 MediaRecorder.AudioSource.VOICE_COMMUNICATION, sampleRate,
                 AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
-                maxOf(minIn * 2, sampleRate / 2)
+                if (gameMic) maxOf(minIn, sampleRate / 10) else maxOf(minIn * 2, sampleRate / 2)
             )
         } catch (e: Exception) { return false }
         if (record.state != AudioRecord.STATE_INITIALIZED) {
@@ -79,12 +92,32 @@ object LiveVoiceChanger {
                         .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                         .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build()
                 )
-                .setBufferSizeInBytes(maxOf(minOut * 2, sampleRate / 2))
+                .setBufferSizeInBytes(if (gameMic) maxOf(minOut, sampleRate / 10) else maxOf(minOut * 2, sampleRate / 2))
                 .setTransferMode(AudioTrack.MODE_STREAM)
+                .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
                 .build()
         } catch (e: Exception) {
             try { record.release() } catch (ex: Exception) { }
             return false
+        }
+        // Echo/noise control on the capture session (device permitting).
+        try {
+            val sid = record.audioSessionId
+            if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(sid)?.apply { enabled = true; effects.add(this) }
+            if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(sid)?.apply { enabled = true; effects.add(this) }
+            if (AutomaticGainControl.isAvailable()) AutomaticGainControl.create(sid)?.apply { enabled = true; effects.add(this) }
+        } catch (e: Exception) { }
+        if (gameMic) {
+            // Loud speaker output so the game mic hears the converted voice;
+            // previous media volume is restored on stop.
+            try {
+                val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                audioManager = am
+                savedMusicVolume = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+                val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, (max * 0.9f).toInt().coerceAtLeast(1), 0)
+            } catch (e: Exception) { }
+            try { track.setVolume(1.0f) } catch (e: Exception) { }
         }
         running = true
         notifyState()
@@ -98,6 +131,9 @@ object LiveVoiceChanger {
                 try { track.stop() } catch (e: Exception) { }
                 try { track.release() } catch (e: Exception) { }
                 level = 0f
+                effects.forEach { try { it.release() } catch (e: Exception) { } }
+                effects.clear()
+                restoreVolume()
                 if (running) { running = false; notifyState() }
             }
         }.apply { isDaemon = true; name = "live-voice-changer"; start() }
@@ -107,8 +143,17 @@ object LiveVoiceChanger {
     fun stop() {
         if (!running) return
         running = false
+        restoreVolume()
         notifyState()
         // Thread exits on its next read/write cycle and releases devices.
+    }
+
+    private fun restoreVolume() {
+        try {
+            if (savedMusicVolume >= 0)
+                audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, savedMusicVolume, 0)
+        } catch (e: Exception) { }
+        savedMusicVolume = -1
     }
 
     fun refreshPitch() {
@@ -124,9 +169,11 @@ object LiveVoiceChanger {
         val ringSize = 32768
         val ring = FloatArray(ringSize)
         var writePos = 0L
-        val grain = 1024
-        val hop = 256
-        val lag = 6144L // ~140 ms behind the mic
+        val game = gameMicMode
+        val grain = if (game) 512 else 1024
+        val hop = if (game) 128 else 256
+        val lag = if (game) 3072L else 6144L // game ~70 ms, normal ~140 ms
+        var gateGain = 0f // noise-gate smoothing (game mode)
         var readPos = -lag
         val window = FloatArray(grain) { i ->
             (0.5 - 0.5 * cos(2.0 * PI * i / (grain - 1))).toFloat()
@@ -163,11 +210,17 @@ object LiveVoiceChanger {
                     val b = ring[(((src + 1) % ringSize + ringSize) % ringSize).toInt()]
                     ola[i] += (a + (b - a) * frac) * window[i]
                 }
-                val gain = SoundEngine.volume * 1.15f
+                // Noise gate (game mode): silence between words so the game
+                // mic does not pick up speaker hiss / feedback build-up.
+                if (game) {
+                    val target = if (level > 0.012f) 1f else 0f
+                    gateGain += (target - gateGain) * 0.25f
+                } else gateGain = 1f
+                val gain = SoundEngine.volume * (if (game) 1.9f else 1.15f) * gateGain
                 for (i in 0 until hop) {
-                    // 4 overlapping Hann grains sum to ~2.0; scale down + soft clip.
+                    // Overlapping Hann grains sum to ~2.0; scale down + soft clip.
                     var v = ola[i] * 0.5f * gain
-                    v = v / (1f + abs(v) * 0.35f)
+                    v = v / (1f + abs(v) * (if (game) 0.55f else 0.35f))
                     outBuf[i] = (v.coerceIn(-1f, 1f) * 32767f).toInt().toShort()
                 }
                 System.arraycopy(ola, hop, ola, 0, grain - hop)
