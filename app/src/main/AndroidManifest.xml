@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- package/version/uses-sdk come from Gradle defaultConfig; the manual
+         scripts/build-apk.sh injects them into a temp manifest for aapt2.
+         Omitting uses-sdk made targetSdk default <23 and Android 14
+         refused install ("isn't compatible with your phone"). -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />

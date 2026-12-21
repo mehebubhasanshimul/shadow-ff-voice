@@ -1,10 +1,10 @@
-# Shadow FF Voice v2.1.0 🎤
+# Shadow FF Voice v2.1.1 🎤
 
 গেমিং আর কলের ফ্লোটিং সাউন্ডবোর্ড — **MEHEBUB HASAN SHIMUL · CYBER TEAM HELP**
 
 
 ## ফিচার
-- 🔴 **Live Voice (v2.1.0)**: লেখা টাইপ করে সিলেক্ট করা প্রিসেট ভয়েসে সাথে সাথে Speak; 🎤 Hold-to-Talk — মাইকে বাংলা/English বললে লেখা দেখায়, এডিট করা যায়, প্রিসেট ভয়েসে বলে দেয়; 🎧 Live Voice Changer — নিজের গলা লাইভ pitch-shift করে স্পিকারে শোনায় (হেডফোন ব্যবহার করো, ফিডব্যাক এড়াতে)। ওভারলে প্যানেলেও Live Voice quick access। মাইক পারমিশন লাগে, 🔴 LIVE ইন্ডিকেটর থাকে, কোনো রেকর্ডিং সেভ/আপলোড হয় না, প্যানেল/সার্ভিস বন্ধ হলে চেঞ্জার থামে।
+- 🔴 **Live Voice (v2.1.1)**: লেখা টাইপ করে সিলেক্ট করা প্রিসেট ভয়েসে সাথে সাথে Speak; 🎤 Hold-to-Talk — মাইকে বাংলা/English বললে লেখা দেখায়, এডিট করা যায়, প্রিসেট ভয়েসে বলে দেয়; 🎧 Live Voice Changer — নিজের গলা লাইভ pitch-shift করে স্পিকারে শোনায় (হেডফোন ব্যবহার করো, ফিডব্যাক এড়াতে)। ওভারলে প্যানেলেও Live Voice quick access। মাইক পারমিশন লাগে, 🔴 LIVE ইন্ডিকেটর থাকে, কোনো রেকর্ডিং সেভ/আপলোড হয় না, প্যানেল/সার্ভিস বন্ধ হলে চেঞ্জার থামে।
 - 🫧 ফ্লোটিং লোগো বাবল + প্যানেল — গেম, কল, Messenger, imo, WhatsApp সব অ্যাপের উপরে; ড্র্যাগ + ধারে snap, নোটিফিকেশনে Stop
 - 🖼️ অরিজিনাল নিয়ন ব্যাকগ্রাউন্ড ছবি + ব্যানার + নতুন লোগো/আইকন, ফুল-ডিসপ্লে immersive UI
 - ✨ অ্যানিমেশন: অ্যানিমেটেড টাইটেল, বাউন্সিং ইমোজি, ফ্লোটিং পার্টিকল, সাউন্ড-ওয়েভ ভিজ্যুয়ালাইজার, বাটন pop ইফেক্ট
@@ -25,4 +25,4 @@
 GitHub Actions: `docs/github-actions-build.yml` ফাইলটা `.github/workflows/build.yml` হিসেবে পেস্ট করলেই APK বিল্ড + Release হবে।
 লোকাল: `gradle assembleDebug` (JDK 17, Android SDK 34)
 
-Package: `com.cyberteamhelp.shadowffvoice` · Version 2.1.0
+Package: `com.cyberteamhelp.shadowffvoice` · Version 2.1.1
