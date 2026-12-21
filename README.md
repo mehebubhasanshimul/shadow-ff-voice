@@ -1,5 +1,6 @@
-# Shadow FF Voice v2.3.0 🎤
+# Shadow FF Voice v2.4.0 🎤
 
+- 🧭 **v2.4.0 নেভিগেশন**: সব এক পেজে নয় — নিচে **🏠 হোম / 🎤 ভয়েস / ⚙️ সেটিংস** ট্যাব। হোমে ব্যানার, স্ট্যাটাস, কুইক অ্যাকশন (ওভারলে/Game Mic/Live Voice), প্রিসেট প্রিভিউ, জনপ্রিয় ফ্রেজ; ভয়েসে 112 ফ্রেজ লাইব্রেরি, প্রিসেট, Live Voice, Game Mic, ক্লিপ/প্যাক; সেটিংসে থিম, ভলিউম/Pitch/Speed, ভাইব্রেশন, বাবল, পারমিশন, ব্যাটারি/অটোস্টার্ট গাইড, প্যাক ব্যাকআপ, ডেভেলপার কার্ড। ট্যাব বদলালে অবস্থা থাকে, ওভারলে আগের মতোই।
 গেমিং আর কলের ফ্লোটিং সাউন্ডবোর্ড — **MEHEBUB HASAN SHIMUL · CYBER TEAM HELP**
 
 
@@ -27,4 +28,4 @@
 GitHub Actions: `docs/github-actions-build.yml` ফাইলটা `.github/workflows/build.yml` হিসেবে পেস্ট করলেই APK বিল্ড + Release হবে।
 লোকাল: `gradle assembleDebug` (JDK 17, Android SDK 34)
 
-Package: `com.cyberteamhelp.shadowffvoice` · Version 2.3.0 (minSdk 26, targetSdk 34)
+Package: `com.cyberteamhelp.shadowffvoice` · Version 2.4.0 (minSdk 26, targetSdk 34)

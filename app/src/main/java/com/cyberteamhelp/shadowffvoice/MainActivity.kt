@@ -53,6 +53,11 @@ class MainActivity : Activity() {
     private var liveLang = "bn-BD"
     private var pendingMicAction: String? = null
     private var savedLiveText = ""
+    private var currentTab = 0
+    private val pageViews = mutableListOf<View>()
+    private val navBtns = mutableListOf<android.widget.Button>()
+    private lateinit var homeStatus: TextView
+    private lateinit var homePresetRow: LinearLayout
     private lateinit var emptyLabel: TextView
     private lateinit var countLabel: TextView
     private val holdToTalkDelegate = lazy {
@@ -111,7 +116,7 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this)
             .setTitle("👋 Shadow FF Voice-এ স্বাগতম!")
             .setMessage(
-                "৩ ধাপে শুরু করো:\n\n" +
+                "৩ ধাপে শুরু করো (নিচে 🏠 হোম / 🎤 ভয়েস / ⚙️ সেটিংস ট্যাব আছে):\n\n" +
                 "১) 🫧 ওভারলে চালু করো — পারমিশন চাইলে 'অন্য অ্যাপের উপরে দেখাও' অনুমতি দাও। গেম/কল/Messenger/imo/WhatsApp-এর উপরে লোগো বাবল ভেসে থাকবে।\n\n" +
                 "২) 🎭 প্রিসেট বেছে নাও (Cute Girl / Cartoon ইত্যাদি), তারপর যেকোনো ফ্রেজ কার্ডে ট্যাপ করলেই সেই ভয়েসে বাজবে। 🔴 Live Voice-এ নিজের কথা লিখে বা মাইকে বলেও শোনাতে পারবে।\n\n" +
                 "৩) 🎮 গেমে টিমকে শোনাতে Game Mic Mode: গেমের মাইক ON রেখে বাবল থেকে Game Mic চালু করে স্বাভাবিকভাবে কথা বলো — বদলানো ভয়েস স্পিকার দিয়ে বাজবে, গেমের মাইক সেটা ধরবে।\n\n" +
@@ -247,11 +252,15 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         })
 
-        val root = LinearLayout(this).apply {
+        fun pageRoot(): LinearLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(Ui.dp(this@MainActivity, 16), Ui.dp(this@MainActivity, 42),
-                Ui.dp(this@MainActivity, 16), Ui.dp(this@MainActivity, 36))
+                Ui.dp(this@MainActivity, 16), Ui.dp(this@MainActivity, 110))
         }
+        val homeRoot = pageRoot()
+        val voiceRoot = pageRoot()
+        val settingsRoot = pageRoot()
+        val root = homeRoot // header + overlay live on Home
 
         // Banner image + animated title
         val bannerWrap = FrameLayout(this).apply {
@@ -291,7 +300,7 @@ class MainActivity : Activity() {
             Ui.bounce(tv, i * 140L)
         }
         root.addView(emojiRow)
-        root.addView(Ui.label(this, "MEHEBUB HASAN SHIMUL · CYBER TEAM HELP · v2.3.0", 11f, Ui.MUTED).apply {
+        root.addView(Ui.label(this, "MEHEBUB HASAN SHIMUL · CYBER TEAM HELP · v2.4.0", 11f, Ui.MUTED).apply {
             gravity = Gravity.CENTER; setPadding(0, Ui.dp(this@MainActivity, 6), 0, 0)
         })
 
@@ -310,6 +319,66 @@ class MainActivity : Activity() {
         overlayCard.addView(statusLabel)
         root.addView(overlayCard)
 
+        // Home: status + quick actions
+        val homeCard = Ui.card(this)
+        homeCard.addView(Ui.label(this, "🏠 হোম", 17f, Ui.CYAN, true))
+        homeStatus = Ui.label(this, "", 12f, Ui.GOLD).apply {
+            setPadding(0, Ui.dp(this@MainActivity, 6), 0, Ui.dp(this@MainActivity, 10))
+        }
+        homeCard.addView(homeStatus)
+        val quickRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        quickRow.addView(Ui.button(this, "🎮 Game Mic", true).apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(0, 0, Ui.dp(this@MainActivity, 8), 0)
+            }
+            setOnClickListener {
+                Ui.pop(this); vibrate(); switchTab(1)
+                if (LiveVoiceChanger.running && LiveVoiceChanger.gameMicMode) LiveVoiceChanger.stop()
+                else if (ensureMic("gamemic")) { LiveVoiceChanger.stop(); startChanger(true) }
+            }
+        })
+        quickRow.addView(Ui.button(this, "🔴 Live Voice").apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener { Ui.pop(this); vibrate(); switchTab(1) }
+        })
+        homeCard.addView(quickRow)
+        homeCard.addView(Ui.label(this, "🎭 প্রিসেট প্রিভিউ", 14f, Ui.TEXT, true).apply {
+            setPadding(0, Ui.dp(this@MainActivity, 14), 0, Ui.dp(this@MainActivity, 8))
+        })
+        homePresetRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        Presets.all.forEach { pr ->
+            homePresetRow.addView(Ui.chip(this, pr.emoji + " " + pr.name, SoundEngine.presetId == pr.id).apply {
+                setOnClickListener {
+                    SoundEngine.presetId = pr.id; saveSettings(); vibrate()
+                    LiveVoiceChanger.refreshPitch(); refresh()
+                    SoundEngine.play(this@MainActivity,
+                        Clip("preview", pr.name, "কার্টুন", "হ্যালো! আমি " + pr.name + " স্টাইল ভয়েস!", "bn"))
+                }
+            })
+        }
+        homeCard.addView(HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false; addView(homePresetRow)
+        })
+        homeCard.addView(Ui.label(this, "🔥 জনপ্রিয় ফ্রেজ", 14f, Ui.TEXT, true).apply {
+            setPadding(0, Ui.dp(this@MainActivity, 14), 0, Ui.dp(this@MainActivity, 8))
+        })
+        val popRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        Phrases.builtIn.take(8).forEach { clip ->
+            popRow.addView(Ui.chip(this, clip.emoji + " " + clip.title, false).apply {
+                setOnClickListener { vibrate(); SoundEngine.play(this@MainActivity, clip) }
+            })
+        }
+        homeCard.addView(HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false; addView(popRow)
+        })
+        homeCard.addView(Ui.button(this, "🎤 সব ভয়েস দেখো (${Phrases.builtIn.size} ফ্রেজ)").apply {
+            val lp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            lp.setMargins(0, Ui.dp(this@MainActivity, 14), 0, 0); layoutParams = lp
+            setOnClickListener { Ui.pop(this); switchTab(1) }
+        })
+        root.addView(homeCard)
+
         // Voice presets
         val presetCard = Ui.card(this)
         presetCard.addView(Ui.label(this, "🎭 ভয়েস প্রিসেট (স্টাইল)", 17f, Ui.CYAN, true))
@@ -327,7 +396,7 @@ class MainActivity : Activity() {
         presetCard.addView(Ui.label(this,
             "কার্টুন/মেয়ে ভয়েসগুলো অরিজিনাল স্টাইল প্রিসেট (pitch/speed) — কোনো কপিরাইট চরিত্রের আসল ভয়েস/ক্লিপ নয়।",
             11f, Ui.MUTED).apply { setPadding(0, Ui.dp(this@MainActivity, 8), 0, 0) })
-        root.addView(presetCard)
+        voiceRoot.addView(presetCard)
 
         // Live Voice: type-to-speak, hold-to-talk, live changer
         val liveCard = Ui.card(this)
@@ -452,7 +521,7 @@ class MainActivity : Activity() {
         liveCard.addView(Ui.label(this,
             "⚠️ সৎ তথ্য: নন-রুট ফোনে লাইভ বদলানো ভয়েস কল/গেমের মাইক লাইনে সরাসরি ঢোকানো যায় না — স্পিকারে বাজবে, কাছের মাইক ধরতে পারে। হেডফোন ছাড়া ফিডব্যাক হতে পারে। কোনো রেকর্ডিং সেভ বা আপলোড হয় না।",
             11f, Ui.MUTED).apply { setPadding(0, Ui.dp(this@MainActivity, 8), 0, 0) })
-        root.addView(liveCard)
+        voiceRoot.addView(liveCard)
 
         // Search
         val search = EditText(this).apply {
@@ -472,10 +541,13 @@ class MainActivity : Activity() {
                 override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             })
         }
-        root.addView(search)
+        voiceRoot.addView(Ui.label(this, "🎤 ভয়েস লাইব্রেরি", 20f, Color.WHITE, true).apply {
+            setPadding(0, 0, 0, Ui.dp(this@MainActivity, 4))
+        })
+        voiceRoot.addView(search)
 
         chipRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        root.addView(HorizontalScrollView(this).apply {
+        voiceRoot.addView(HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false; addView(chipRow)
             setPadding(0, Ui.dp(this@MainActivity, 12), 0, 0)
         })
@@ -483,7 +555,7 @@ class MainActivity : Activity() {
         countLabel = Ui.label(this, "", 12f, Ui.GOLD, true).apply {
             setPadding(0, Ui.dp(this@MainActivity, 12), 0, 0)
         }
-        root.addView(countLabel)
+        voiceRoot.addView(countLabel)
         emptyLabel = Ui.label(this, "", 14f, Ui.MUTED).apply {
             gravity = Gravity.CENTER
             setPadding(Ui.dp(this@MainActivity, 16), Ui.dp(this@MainActivity, 26),
@@ -495,7 +567,7 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             lp.setMargins(0, Ui.dp(this@MainActivity, 10), 0, 0); layoutParams = lp
         }
-        root.addView(emptyLabel)
+        voiceRoot.addView(emptyLabel)
         grid = GridView(this).apply {
             numColumns = 3
             horizontalSpacing = Ui.dp(this@MainActivity, 9)
@@ -503,7 +575,7 @@ class MainActivity : Activity() {
             setPadding(0, Ui.dp(this@MainActivity, 12), 0, 0)
             isNestedScrollingEnabled = false
         }
-        root.addView(grid)
+        voiceRoot.addView(grid)
 
         // Playback controls + wave visualizer
         val playCard = Ui.card(this)
@@ -535,7 +607,44 @@ class MainActivity : Activity() {
         playCard.addView(rowBtns)
         playCard.addView(Ui.label(this, "লং-প্রেস করলে পছন্দে যোগ/বাদ, নিজের ক্লিপ হলে ডিলিট অপশন আসবে।",
             11f, Ui.MUTED).apply { setPadding(0, Ui.dp(this@MainActivity, 8), 0, 0) })
-        root.addView(playCard)
+        voiceRoot.addView(playCard)
+
+        settingsRoot.addView(Ui.label(this, "⚙️ সেটিংস", 20f, Color.WHITE, true).apply {
+            setPadding(0, 0, 0, Ui.dp(this@MainActivity, 4))
+        })
+        // Permissions card
+        val permCard = Ui.card(this)
+        permCard.addView(Ui.label(this, "🔐 পারমিশন", 17f, Ui.CYAN, true))
+        permCard.addView(Ui.label(this,
+            "ওভারলে: " + if (Settings.canDrawOverlays(this)) "✅ দেওয়া আছে" else "❌ দেওয়া নেই" +
+            "\nমাইক: " + if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) "✅ দেওয়া আছে" else "❌ দেওয়া নেই" +
+            "\nনোটিফিকেশন: " + if (Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) "✅ দেওয়া আছে" else "❌ দেওয়া নেই",
+            13f, Ui.MUTED).apply { setPadding(0, Ui.dp(this@MainActivity, 6), 0, Ui.dp(this@MainActivity, 10)) })
+        val permRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        permRow.addView(Ui.button(this, "ওভারলে অনুমতি", true).apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(0, 0, Ui.dp(this@MainActivity, 8), 0)
+            }
+            setOnClickListener {
+                try { startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))) }
+                catch (e: Exception) { toast("সেটিংস খোলা যায়নি") }
+            }
+        })
+        permRow.addView(Ui.button(this, "মাইক অনুমতি").apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener { ensureMic("hold") }
+        })
+        permCard.addView(permRow)
+        permCard.addView(Ui.button(this, "অ্যাপ সেটিংস (ব্যাটারি/অটোস্টার্টসহ)").apply {
+            val lp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            lp.setMargins(0, Ui.dp(this@MainActivity, 9), 0, 0); layoutParams = lp
+            setOnClickListener {
+                try { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) }
+                catch (e: Exception) { toast("সেটিংস খোলা যায়নি") }
+            }
+        })
+        settingsRoot.addView(permCard)
 
         // Settings: theme, vibration, bubble
         val setCard = Ui.card(this)
@@ -560,7 +669,7 @@ class MainActivity : Activity() {
         })
         setCard.addView(Ui.label(this, "বাবল সাইজ/স্বচ্ছতা ওভারলে আবার চালু করলে কার্যকর হবে।",
             11f, Ui.MUTED).apply { setPadding(0, Ui.dp(this@MainActivity, 6), 0, 0) })
-        root.addView(setCard)
+        settingsRoot.addView(setCard)
 
         // My Voice gate (honest)
         val gateCard = Ui.card(this)
@@ -579,7 +688,7 @@ class MainActivity : Activity() {
         gateCard.addView(Ui.label(this,
             "সৎ তথ্য: নন-রুট Android-এ অন্য অ্যাপ/কলের মাইক লাইনে সরাসরি অডিও ঢোকানো যায় না। এই অ্যাপ সাউন্ড স্পিকার/মিডিয়া দিয়ে বাজায় — কাছের মাইক বা গেম ভয়েস চ্যাট সেটা ধরতে পারে। ফলাফল ফোনের ROM, অডিও HAL, নেটওয়ার্ক ও ক্যারিয়ার অনুযায়ী বদলাতে পারে। অন্যের কল রেকর্ড করা হয় না।",
             12f, Ui.MUTED).apply { setPadding(0, Ui.dp(this@MainActivity, 8), 0, 0) })
-        root.addView(gateCard)
+        settingsRoot.addView(gateCard)
 
         // Import / pack
         val packCard = Ui.card(this)
@@ -604,7 +713,26 @@ class MainActivity : Activity() {
             setOnClickListener { importPack() }
         })
         packCard.addView(packRow)
-        root.addView(packCard)
+        voiceRoot.addView(packCard)
+
+        // Pack export/import also in Settings
+        val setPackCard = Ui.card(this)
+        setPackCard.addView(Ui.label(this, "📦 প্যাক ব্যাকআপ", 17f, Ui.CYAN, true))
+        val setPackRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; setPadding(0, Ui.dp(this@MainActivity, 10), 0, 0)
+        }
+        setPackRow.addView(Ui.button(this, "প্যাক এক্সপোর্ট", true).apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(0, 0, Ui.dp(this@MainActivity, 8), 0)
+            }
+            setOnClickListener { exportPack() }
+        })
+        setPackRow.addView(Ui.button(this, "প্যাক ইমপোর্ট").apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener { importPack() }
+        })
+        setPackCard.addView(setPackRow)
+        settingsRoot.addView(setPackCard)
 
         // Guide / battery / root / developer
         val infoCard = Ui.card(this)
@@ -643,17 +771,48 @@ class MainActivity : Activity() {
             clipToOutline = true
         })
         devRow.addView(Ui.label(this,
-            "ডেভেলপার: MEHEBUB HASAN SHIMUL\nCYBER TEAM HELP · Shadow FF Voice v2.3.0",
+            "ডেভেলপার: MEHEBUB HASAN SHIMUL\nCYBER TEAM HELP · Shadow FF Voice v2.4.0",
             12f, Ui.MUTED).apply { setPadding(Ui.dp(this@MainActivity, 12), 0, 0, 0) })
         infoCard.addView(devRow)
-        root.addView(infoCard)
+        settingsRoot.addView(infoCard)
 
-        frame.addView(ScrollView(this).apply {
-            isFillViewport = true
+        pageViews.clear(); navBtns.clear()
+        listOf(homeRoot, voiceRoot, settingsRoot).forEach { page ->
+            val sv = ScrollView(this).apply {
+                isFillViewport = true
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                addView(page)
+            }
+            pageViews.add(sv)
+            frame.addView(sv)
+        }
+        // Bottom navigation: Home / Voice / Settings
+        val nav = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(Ui.dp(this@MainActivity, 12), Ui.dp(this@MainActivity, 10),
+                Ui.dp(this@MainActivity, 12), Ui.dp(this@MainActivity, 18))
+            background = Ui.bg(Color.argb(238, 10, 16, 40), Ui.dp(this@MainActivity, 26),
+                Color.parseColor("#2A3A6E"), 1)
             layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-            addView(root)
-        })
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                gravity = Gravity.BOTTOM
+                setMargins(Ui.dp(this@MainActivity, 12), 0,
+                    Ui.dp(this@MainActivity, 12), Ui.dp(this@MainActivity, 14))
+            }
+        }
+        listOf("🏠 হোম", "🎤 ভয়েস", "⚙️ সেটিংস").forEachIndexed { idx, label ->
+            val b = Ui.button(this, label, idx == currentTab).apply {
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (idx < 2) setMargins(0, 0, Ui.dp(this@MainActivity, 8), 0)
+                }
+                setOnClickListener { Ui.pop(this); vibrate(); switchTab(idx) }
+            }
+            navBtns.add(b)
+            nav.addView(b)
+        }
+        frame.addView(nav)
+        switchTab(currentTab)
         return frame
     }
 
@@ -694,6 +853,16 @@ class MainActivity : Activity() {
         return row
     }
 
+    private fun switchTab(idx: Int) {
+        currentTab = idx
+        pageViews.forEachIndexed { i, v -> v.visibility = if (i == idx) View.VISIBLE else View.GONE }
+        navBtns.forEachIndexed { i, b ->
+            b.background = if (i == idx) Ui.accentGradient(Ui.dp(this, 18))
+                else Ui.bg(Ui.CARD, Ui.dp(this, 18), Color.parseColor("#2A3A6E"), 1)
+            b.setTextColor(if (i == idx) Color.WHITE else Ui.MUTED)
+        }
+    }
+
     private fun refresh() {
         chipRow.removeAllViews()
         Phrases.categories.forEach { cat ->
@@ -701,6 +870,19 @@ class MainActivity : Activity() {
             chipRow.addView(Ui.chip(this, label, cat == category).apply {
                 setOnClickListener { category = cat; refresh() }
             })
+        }
+        if (::homePresetRow.isInitialized) {
+            homePresetRow.removeAllViews()
+            Presets.all.forEach { pr ->
+                homePresetRow.addView(Ui.chip(this, pr.emoji + " " + pr.name, SoundEngine.presetId == pr.id).apply {
+                    setOnClickListener {
+                        SoundEngine.presetId = pr.id; saveSettings(); vibrate()
+                        LiveVoiceChanger.refreshPitch(); refresh()
+                        SoundEngine.play(this@MainActivity,
+                            Clip("preview", pr.name, "কার্টুন", "হ্যালো! আমি " + pr.name + " স্টাইল ভয়েস!", "bn"))
+                    }
+                })
+            }
         }
         presetRow.removeAllViews()
         Presets.all.forEach { p ->
@@ -729,6 +911,11 @@ class MainActivity : Activity() {
         }
         refreshGrid()
         updateOverlayBtn()
+        if (::homeStatus.isInitialized) homeStatus.text =
+            (if (RunningState.overlayOn) "✅ ওভারলে চলছে" else "🫧 ওভারলে বন্ধ") +
+            " · " + SoundEngine.preset.emoji + " " + SoundEngine.preset.name +
+            " · 🎤 " + Phrases.builtIn.size + " ফ্রেজ · 🎭 " + Presets.all.size + " প্রিসেট" +
+            if (LiveVoiceChanger.running) " · 🔴 LIVE" else "" 
         if (::changerBtn.isInitialized) updateChangerUi(LiveVoiceChanger.running)
     }
 
