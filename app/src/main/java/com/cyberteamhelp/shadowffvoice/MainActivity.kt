@@ -3,20 +3,29 @@ package com.cyberteamhelp.shadowffvoice
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.VibrationEffect
+import android.os.Vibrator
 import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.view.WindowManager
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.GridView
 import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
@@ -29,39 +38,70 @@ class MainActivity : Activity() {
     private var query = ""
     private lateinit var grid: GridView
     private lateinit var chipRow: LinearLayout
-    private lateinit var effectRow: LinearLayout
+    private lateinit var presetRow: LinearLayout
+    private lateinit var themeRow: LinearLayout
     private lateinit var statusLabel: TextView
     private lateinit var overlayBtn: android.widget.Button
+    private lateinit var wave: WaveView
+    private lateinit var presetDesc: TextView
 
     private val prefs by lazy { getSharedPreferences("cth", MODE_PRIVATE) }
     private fun favs(): MutableSet<String> =
         (prefs.getStringSet("favs", emptySet()) ?: emptySet()).toMutableSet()
+    private fun recentIds(): List<String> =
+        (prefs.getString("recent", "") ?: "").split(",").filter { it.isNotEmpty() }
+
+    private val soundListener: (Boolean, String) -> Unit = { playing, title ->
+        if (::wave.isInitialized) wave.playing = playing
+        if (::statusLabel.isInitialized && playing) statusLabel.text = "🎤 বাজছে: $title"
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         SoundEngine.init(this)
-        loadSettings()
+        SoundEngine.loadFromPrefs(this)
+        Ui.themeId = prefs.getString("theme", "neon") ?: "neon"
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 10)
         }
+        immersive()
         setContentView(buildUi())
+        SoundEngine.addListener(soundListener)
         refresh()
+    }
+
+    override fun onDestroy() {
+        SoundEngine.removeListener(soundListener)
+        super.onDestroy()
     }
 
     override fun onResume() {
         super.onResume()
+        immersive()
         if (::overlayBtn.isInitialized) updateOverlayBtn()
         if (::grid.isInitialized) refresh()
     }
 
-    private fun loadSettings() {
-        SoundEngine.volume = prefs.getFloat("volume", 0.9f)
-        SoundEngine.pitch = prefs.getFloat("pitch", 1.0f)
-        SoundEngine.rate = prefs.getFloat("rate", 1.0f)
-        SoundEngine.effect = prefs.getString("effect", "normal") ?: "normal"
-        SoundEngine.loop = prefs.getBoolean("loop", false)
-        SoundEngine.myVoiceGate = prefs.getBoolean("gate", false)
+    /** Full-display immersive: content edge-to-edge, bars transient on swipe. */
+    private fun immersive() {
+        try {
+            window.addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS)
+            if (Build.VERSION.SDK_INT >= 30) {
+                window.setDecorFitsSystemWindows(false)
+                window.insetsController?.let {
+                    it.hide(WindowInsets.Type.navigationBars())
+                    it.systemBarsBehavior =
+                        WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                window.decorView.systemUiVisibility =
+                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                    View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                    View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+            }
+        } catch (e: Exception) { }
     }
 
     private fun saveSettings() {
@@ -69,43 +109,102 @@ class MainActivity : Activity() {
             .putFloat("volume", SoundEngine.volume)
             .putFloat("pitch", SoundEngine.pitch)
             .putFloat("rate", SoundEngine.rate)
-            .putString("effect", SoundEngine.effect)
+            .putString("preset", SoundEngine.presetId)
+            .putString("effect", SoundEngine.presetId)
             .putBoolean("loop", SoundEngine.loop)
             .putBoolean("gate", SoundEngine.myVoiceGate)
+            .putString("theme", Ui.themeId)
             .apply()
+    }
+
+    private fun vibrate() {
+        if (!prefs.getBoolean("vibrate", true)) return
+        try {
+            val v = getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+            if (Build.VERSION.SDK_INT >= 26)
+                v.vibrate(VibrationEffect.createOneShot(35, VibrationEffect.DEFAULT_AMPLITUDE))
+            else @Suppress("DEPRECATION") v.vibrate(35)
+        } catch (e: Exception) { }
     }
 
     private fun allClips(): List<Clip> = Phrases.builtIn + ClipStore.custom(this)
 
-    private fun buildUi(): ScrollView {
+    private fun buildUi(): FrameLayout {
+        val frame = FrameLayout(this)
+        // Background image (original neon gaming voice art)
+        frame.addView(ImageView(this).apply {
+            setImageResource(R.drawable.bg_main)
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        })
+        // Dark scrim for readability
+        frame.addView(View(this).apply {
+            setBackgroundColor(Color.argb(150, 4, 6, 18))
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        })
+        // Floating particles simulation
+        frame.addView(ParticlesView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        })
+
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Ui.BG)
-            setPadding(Ui.dp(this@MainActivity, 16), Ui.dp(this@MainActivity, 18),
-                Ui.dp(this@MainActivity, 16), Ui.dp(this@MainActivity, 28))
+            setPadding(Ui.dp(this@MainActivity, 16), Ui.dp(this@MainActivity, 42),
+                Ui.dp(this@MainActivity, 16), Ui.dp(this@MainActivity, 36))
         }
-        // Header banner
-        val banner = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = Ui.gradient(Color.parseColor("#0A1E5E"), Color.parseColor("#5E0A3A"), Ui.dp(this@MainActivity, 22))
-            setPadding(Ui.dp(this@MainActivity, 18), Ui.dp(this@MainActivity, 18),
-                Ui.dp(this@MainActivity, 18), Ui.dp(this@MainActivity, 18))
+
+        // Banner image + animated title
+        val bannerWrap = FrameLayout(this).apply {
+            background = Ui.bg(Color.TRANSPARENT, Ui.dp(this@MainActivity, 22), Ui.CYAN, 1)
+            clipToOutline = true
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this@MainActivity, 190))
         }
-        banner.addView(Ui.label(this, "SHADOW FF VOICE", 27f, Color.WHITE, true))
-        banner.addView(Ui.label(this, "গেমিং আর কলের ফ্লোটিং সাউন্ডবোর্ড", 14f, Ui.CYAN))
-        banner.addView(Ui.label(this, "MEHEBUB HASAN SHIMUL · CYBER TEAM HELP", 11f, Ui.MUTED).apply {
-            setPadding(0, Ui.dp(this@MainActivity, 8), 0, 0)
+        bannerWrap.addView(ImageView(this).apply {
+            setImageResource(R.drawable.banner)
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         })
-        root.addView(banner)
+        root.addView(bannerWrap)
+
+        val title = Ui.label(this, "SHADOW FF VOICE", 30f, Color.WHITE, true).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, Ui.dp(this@MainActivity, 14), 0, 0)
+            setShadowLayer(18f, 0f, 0f, Ui.PINK)
+        }
+        root.addView(title)
+        Ui.animateTitle(title)
+        root.addView(Ui.label(this, "🎮 গেম · 📞 কল · 💬 Messenger · imo · WhatsApp — সব জায়গায় ভয়েস মজা!",
+            13f, Ui.CYAN).apply { gravity = Gravity.CENTER; setPadding(0, Ui.dp(this@MainActivity, 4), 0, 0) })
+        // Animated emoji row
+        val emojiRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
+            setPadding(0, Ui.dp(this@MainActivity, 8), 0, 0)
+        }
+        listOf("🎮", "🎤", "👧", "🐱", "😂", "💖", "🔥", "🤖").forEachIndexed { i, e ->
+            val tv = Ui.label(this, e, 26f).apply {
+                setPadding(Ui.dp(this@MainActivity, 6), 0, Ui.dp(this@MainActivity, 6), 0)
+            }
+            emojiRow.addView(tv)
+            Ui.bounce(tv, i * 140L)
+        }
+        root.addView(emojiRow)
+        root.addView(Ui.label(this, "MEHEBUB HASAN SHIMUL · CYBER TEAM HELP · v2.0.0", 11f, Ui.MUTED).apply {
+            gravity = Gravity.CENTER; setPadding(0, Ui.dp(this@MainActivity, 6), 0, 0)
+        })
 
         // Overlay control
         val overlayCard = Ui.card(this)
-        overlayCard.addView(Ui.label(this, "ফ্লোটিং ওভারলে", 17f, Ui.CYAN, true))
+        overlayCard.addView(Ui.label(this, "🫧 ফ্লোটিং ওভারলে", 17f, Ui.CYAN, true))
         overlayCard.addView(Ui.label(this,
-            "গেম (Free Fire ইত্যাদি) বা কল (imo / Messenger / সিম) চলার সময় ছোট বাবল ভেসে থাকবে। ট্যাপ করলেই সাউন্ড প্যানেল খুলবে।",
+            "গেম (Free Fire ইত্যাদি), কল (imo / Messenger / WhatsApp / সিম) — সব অ্যাপের উপরে ছোট লোগো বাবল ভেসে থাকবে। ট্যাপ করলেই সাউন্ড প্যানেল খুলবে, টেনে সরানো যাবে।",
             13f, Ui.MUTED).apply { setPadding(0, Ui.dp(this@MainActivity, 6), 0, Ui.dp(this@MainActivity, 10)) })
         overlayBtn = Ui.button(this, "ওভারলে চালু করো", true)
-        overlayBtn.setOnClickListener { toggleOverlay() }
+        overlayBtn.setOnClickListener { Ui.pop(overlayBtn); toggleOverlay() }
         overlayCard.addView(overlayBtn)
         statusLabel = Ui.label(this, "", 12f, Ui.GOLD).apply {
             setPadding(0, Ui.dp(this@MainActivity, 8), 0, 0)
@@ -113,11 +212,31 @@ class MainActivity : Activity() {
         overlayCard.addView(statusLabel)
         root.addView(overlayCard)
 
+        // Voice presets
+        val presetCard = Ui.card(this)
+        presetCard.addView(Ui.label(this, "🎭 ভয়েস প্রিসেট (স্টাইল)", 17f, Ui.CYAN, true))
+        presetDesc = Ui.label(this, "", 12f, Ui.MUTED).apply {
+            setPadding(0, Ui.dp(this@MainActivity, 4), 0, 0)
+        }
+        presetCard.addView(presetDesc)
+        presetRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, Ui.dp(this@MainActivity, 10), 0, 0)
+        }
+        presetCard.addView(HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false; addView(presetRow)
+        })
+        presetCard.addView(Ui.label(this,
+            "কার্টুন/মেয়ে ভয়েসগুলো অরিজিনাল স্টাইল প্রিসেট (pitch/speed) — কোনো কপিরাইট চরিত্রের আসল ভয়েস/ক্লিপ নয়।",
+            11f, Ui.MUTED).apply { setPadding(0, Ui.dp(this@MainActivity, 8), 0, 0) })
+        root.addView(presetCard)
+
         // Search
         val search = EditText(this).apply {
-            hint = "সাউন্ড খুঁজো..."
+            hint = "🔍 সাউন্ড খুঁজো... (${Phrases.builtIn.size}+ ফ্রেজ)"
             setHintTextColor(Ui.MUTED); setTextColor(Color.WHITE); textSize = 15f
-            background = Ui.bg(Ui.CARD, Ui.dp(this@MainActivity, 16), Color.parseColor("#2A3A6E"), 1)
+            background = Ui.bg(Color.argb(225, 16, 26, 54), Ui.dp(this@MainActivity, 16),
+                Color.parseColor("#2A3A6E"), 1)
             setPadding(Ui.dp(this@MainActivity, 16), Ui.dp(this@MainActivity, 12),
                 Ui.dp(this@MainActivity, 16), Ui.dp(this@MainActivity, 12))
             val lp = LinearLayout.LayoutParams(
@@ -146,50 +265,65 @@ class MainActivity : Activity() {
         }
         root.addView(grid)
 
-        // Playback controls
+        // Playback controls + wave visualizer
         val playCard = Ui.card(this)
-        playCard.addView(Ui.label(this, "প্লেব্যাক কন্ট্রোল", 17f, Ui.CYAN, true))
+        playCard.addView(Ui.label(this, "🎚️ প্লেব্যাক কন্ট্রোল", 17f, Ui.CYAN, true))
+        wave = WaveView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this@MainActivity, 64))
+        }
+        playCard.addView(wave)
         playCard.addView(sliderRow("ভলিউম", (SoundEngine.volume * 100).toInt()) {
             SoundEngine.setVolumeAll(it / 100f); saveSettings()
         })
+        playCard.addView(sliderRow("Pitch", ((SoundEngine.pitch - 0.5f) * 100).toInt()) {
+            SoundEngine.pitch = 0.5f + it / 100f; saveSettings()
+        })
+        playCard.addView(sliderRow("Speed", ((SoundEngine.rate - 0.5f) * 100).toInt()) {
+            SoundEngine.rate = 0.5f + it / 100f; saveSettings()
+        })
         val rowBtns = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        rowBtns.addView(Ui.button(this, "Stop", true).apply {
-            setOnClickListener { SoundEngine.stop() }
+        rowBtns.addView(Ui.button(this, "⏹ Stop", true).apply {
+            setOnClickListener { Ui.pop(this); SoundEngine.stop() }
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
-        val loopSwitch = Switch(this).apply {
+        rowBtns.addView(Switch(this).apply {
             text = "Loop"; setTextColor(Color.WHITE); isChecked = SoundEngine.loop
             setPadding(Ui.dp(this@MainActivity, 16), 0, 0, 0)
             setOnCheckedChangeListener { _, on -> SoundEngine.loop = on; saveSettings() }
-        }
-        rowBtns.addView(loopSwitch)
+        })
         playCard.addView(rowBtns)
         playCard.addView(Ui.label(this, "লং-প্রেস করলে পছন্দে যোগ/বাদ, নিজের ক্লিপ হলে ডিলিট অপশন আসবে।",
             11f, Ui.MUTED).apply { setPadding(0, Ui.dp(this@MainActivity, 8), 0, 0) })
         root.addView(playCard)
 
-        // Voice effects
-        val fxCard = Ui.card(this)
-        fxCard.addView(Ui.label(this, "ভয়েস ইফেক্ট (TTS)", 17f, Ui.CYAN, true))
-        effectRow = LinearLayout(this).apply {
+        // Settings: theme, vibration, bubble
+        val setCard = Ui.card(this)
+        setCard.addView(Ui.label(this, "⚙️ সেটিংস ও থিম", 17f, Ui.CYAN, true))
+        themeRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, Ui.dp(this@MainActivity, 10), 0, 0)
         }
-        fxCard.addView(HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false; addView(effectRow)
+        setCard.addView(HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false; addView(themeRow)
         })
-        fxCard.addView(sliderRow("Pitch", ((SoundEngine.pitch - 0.5f) * 100).toInt()) {
-            SoundEngine.pitch = 0.5f + it / 100f; saveSettings()
+        setCard.addView(switchRow("ভাইব্রেশন", prefs.getBoolean("vibrate", true)) { on ->
+            prefs.edit().putBoolean("vibrate", on).apply(); if (on) vibrate()
         })
-        fxCard.addView(sliderRow("Speed", ((SoundEngine.rate - 0.5f) * 100).toInt()) {
-            SoundEngine.rate = 0.5f + it / 100f; saveSettings()
+        setCard.addView(sliderRow("বাবল সাইজ", prefs.getInt("bubbleSize", 62) - 44) { p ->
+            prefs.edit().putInt("bubbleSize", 44 + p).apply()
         })
-        root.addView(fxCard)
+        setCard.addView(sliderRow("বাবল স্বচ্ছতা", prefs.getInt("bubbleAlpha", 100)) { p ->
+            prefs.edit().putInt("bubbleAlpha", p.coerceIn(30, 100)).apply()
+        })
+        setCard.addView(Ui.label(this, "বাবল সাইজ/স্বচ্ছতা ওভারলে আবার চালু করলে কার্যকর হবে।",
+            11f, Ui.MUTED).apply { setPadding(0, Ui.dp(this@MainActivity, 6), 0, 0) })
+        root.addView(setCard)
 
         // My Voice gate (honest)
         val gateCard = Ui.card(this)
         val gateRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        gateRow.addView(Ui.label(this, "My Voice গেট", 17f, Ui.CYAN, true).apply {
+        gateRow.addView(Ui.label(this, "🎙️ My Voice গেট", 17f, Ui.CYAN, true).apply {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
         gateRow.addView(Switch(this).apply {
@@ -207,12 +341,12 @@ class MainActivity : Activity() {
 
         // Import / pack
         val packCard = Ui.card(this)
-        packCard.addView(Ui.label(this, "নিজের ক্লিপ ও প্যাক", 17f, Ui.CYAN, true))
+        packCard.addView(Ui.label(this, "🎵 নিজের ক্লিপ ও প্যাক", 17f, Ui.CYAN, true))
         packCard.addView(Ui.label(this,
             "নিজের mp3 / wav / ogg যোগ করো। কাস্টম প্যাক .sfvoice ফরম্যাটে এক্সপোর্ট/ইমপোর্ট করে বন্ধুদের পাঠাতে পারবে।",
             13f, Ui.MUTED).apply { setPadding(0, Ui.dp(this@MainActivity, 6), 0, Ui.dp(this@MainActivity, 10)) })
         packCard.addView(Ui.button(this, "অডিও ক্লিপ যোগ করো", true).apply {
-            setOnClickListener { pickAudio() }
+            setOnClickListener { Ui.pop(this); pickAudio() }
         })
         val packRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; setPadding(0, Ui.dp(this@MainActivity, 9), 0, 0)
@@ -230,9 +364,9 @@ class MainActivity : Activity() {
         packCard.addView(packRow)
         root.addView(packCard)
 
-        // Guide / root / developer
+        // Guide / battery / root / developer
         val infoCard = Ui.card(this)
-        infoCard.addView(Ui.label(this, "গাইড ও তথ্য", 17f, Ui.CYAN, true))
+        infoCard.addView(Ui.label(this, "📖 গাইড ও তথ্য", 17f, Ui.CYAN, true))
         val infoRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; setPadding(0, Ui.dp(this@MainActivity, 10), 0, 0)
         }
@@ -242,17 +376,57 @@ class MainActivity : Activity() {
             }
             setOnClickListener { showGuide() }
         })
-        infoRow.addView(Ui.button(this, "Root মোড তথ্য").apply {
+        infoRow.addView(Ui.button(this, "ব্যাটারি/অটোস্টার্ট").apply {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            setOnClickListener { showRootInfo() }
+            setOnClickListener { showBatteryGuide() }
         })
         infoCard.addView(infoRow)
-        infoCard.addView(Ui.label(this,
-            "ডেভেলপার: MEHEBUB HASAN SHIMUL\nCYBER TEAM HELP · Shadow FF Voice v1.0.0",
-            12f, Ui.MUTED).apply { setPadding(0, Ui.dp(this@MainActivity, 12), 0, 0) })
+        infoCard.addView(Ui.button(this, "Root মোড তথ্য").apply {
+            val lp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            lp.setMargins(0, Ui.dp(this@MainActivity, 9), 0, 0); layoutParams = lp
+            setOnClickListener { showRootInfo() }
+        })
+        // Developer card with logo
+        val devRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, Ui.dp(this@MainActivity, 14), 0, 0)
+        }
+        devRow.addView(ImageView(this).apply {
+            setImageResource(R.drawable.logo)
+            val s = Ui.dp(this@MainActivity, 56)
+            layoutParams = LinearLayout.LayoutParams(s, s)
+            background = Ui.bg(Color.TRANSPARENT, Ui.dp(this@MainActivity, 14))
+            clipToOutline = true
+        })
+        devRow.addView(Ui.label(this,
+            "ডেভেলপার: MEHEBUB HASAN SHIMUL\nCYBER TEAM HELP · Shadow FF Voice v2.0.0",
+            12f, Ui.MUTED).apply { setPadding(Ui.dp(this@MainActivity, 12), 0, 0, 0) })
+        infoCard.addView(devRow)
         root.addView(infoCard)
 
-        return ScrollView(this).apply { setBackgroundColor(Ui.BG); addView(root) }
+        frame.addView(ScrollView(this).apply {
+            isFillViewport = true
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            addView(root)
+        })
+        return frame
+    }
+
+    private fun switchRow(title: String, initial: Boolean, onChange: (Boolean) -> Unit): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, Ui.dp(this@MainActivity, 8), 0, 0)
+        }
+        row.addView(Ui.label(this, title, 14f, Ui.TEXT).apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        row.addView(Switch(this).apply {
+            isChecked = initial
+            setOnCheckedChangeListener { _, on -> onChange(on) }
+        })
+        return row
     }
 
     private fun sliderRow(title: String, initial: Int, onChange: (Int) -> Unit): LinearLayout {
@@ -261,7 +435,7 @@ class MainActivity : Activity() {
             setPadding(0, Ui.dp(this@MainActivity, 8), 0, 0)
         }
         row.addView(Ui.label(this, title, 13f, Ui.MUTED).apply {
-            layoutParams = LinearLayout.LayoutParams(Ui.dp(this@MainActivity, 64),
+            layoutParams = LinearLayout.LayoutParams(Ui.dp(this@MainActivity, 84),
                 ViewGroup.LayoutParams.WRAP_CONTENT)
         })
         row.addView(SeekBar(this).apply {
@@ -279,14 +453,33 @@ class MainActivity : Activity() {
     private fun refresh() {
         chipRow.removeAllViews()
         Phrases.categories.forEach { cat ->
-            chipRow.addView(Ui.chip(this, cat, cat == category).apply {
+            val label = (Phrases.categoryEmoji[cat] ?: "") + " " + cat
+            chipRow.addView(Ui.chip(this, label, cat == category).apply {
                 setOnClickListener { category = cat; refresh() }
             })
         }
-        effectRow.removeAllViews()
-        listOf("normal" to "Normal", "robot" to "Robot", "deep" to "Deep", "bright" to "Bright").forEach { (id, name) ->
-            effectRow.addView(Ui.chip(this, name, SoundEngine.effect == id).apply {
-                setOnClickListener { SoundEngine.effect = id; saveSettings(); refresh() }
+        presetRow.removeAllViews()
+        Presets.all.forEach { p ->
+            presetRow.addView(Ui.chip(this, p.emoji + " " + p.name, SoundEngine.presetId == p.id).apply {
+                setOnClickListener {
+                    SoundEngine.presetId = p.id; saveSettings(); vibrate(); refresh()
+                    // preview in selected style
+                    SoundEngine.play(this@MainActivity,
+                        Clip("preview", p.name, "কার্টুন", "হ্যালো! আমি " + p.name + " স্টাইল ভয়েস!", "bn"))
+                }
+            })
+        }
+        presetDesc.text = SoundEngine.preset.emoji + " " + SoundEngine.preset.name +
+            " — " + SoundEngine.preset.desc + " (pitch " + SoundEngine.preset.pitch +
+            ", speed " + SoundEngine.preset.rate + ")"
+        themeRow.removeAllViews()
+        Ui.themes.forEach { (id, name, _) ->
+            themeRow.addView(Ui.chip(this, name, Ui.themeId == id).apply {
+                setOnClickListener {
+                    Ui.themeId = id; saveSettings()
+                    setContentView(buildUi()); refresh()
+                    toast("থিম বদলেছে: $name")
+                }
             })
         }
         refreshGrid()
@@ -295,31 +488,35 @@ class MainActivity : Activity() {
 
     private fun refreshGrid() {
         val f = favs()
+        val recent = recentIds()
         val clips = allClips().filter { c ->
             val catOk = when (category) {
                 "সব" -> true
                 "পছন্দ" -> c.id in f
+                "সাম্প্রতিক" -> c.id in recent
                 else -> c.category == category
             }
             val qOk = query.isEmpty() || c.title.contains(query, true) || c.text.contains(query, true)
             catOk && qOk
+        }.let { list ->
+            if (category == "সাম্প্রতিক") list.sortedBy { recent.indexOf(it.id) } else list
         }
         grid.adapter = ClipAdapter(this, clips, f, onLongPress = { clip -> clipMenu(clip) }) { clip ->
+            vibrate()
             SoundEngine.play(this, clip)
-            statusLabel.text = "বাজছে: " + clip.title
+            statusLabel.text = "🎤 বাজছে: " + clip.title
         }
-        // Size grid inside ScrollView to full content height
         val rows = (clips.size + 2) / 3
-        val h = if (rows == 0) Ui.dp(this, 40) else rows * Ui.dp(this, 118) + (rows - 1) * Ui.dp(this, 9)
+        val h = if (rows == 0) Ui.dp(this, 40) else rows * Ui.dp(this, 126) + (rows - 1) * Ui.dp(this, 9)
         grid.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, h)
     }
 
     private fun clipMenu(clip: Clip) {
         val f = favs()
-        val items = mutableListOf(if (clip.id in f) "পছন্দ থেকে বাদ দাও" else "পছন্দে যোগ করো")
-        if (clip.isCustom) items.add("ক্লিপ ডিলিট করো")
+        val items = mutableListOf(if (clip.id in f) "⭐ পছন্দ থেকে বাদ দাও" else "⭐ পছন্দে যোগ করো")
+        if (clip.isCustom) items.add("🗑️ ক্লিপ ডিলিট করো")
         AlertDialog.Builder(this)
-            .setTitle(clip.title)
+            .setTitle(clip.emoji + " " + clip.title)
             .setItems(items.toTypedArray()) { _, which ->
                 when {
                     which == 0 -> {
@@ -335,8 +532,8 @@ class MainActivity : Activity() {
 
     private fun updateOverlayBtn() {
         val on = RunningState.overlayOn
-        overlayBtn.text = if (on) "ওভারলে বন্ধ করো" else "ওভারলে চালু করো"
-        statusLabel.text = if (on) "ওভারলে চলছে — গেম/কলে যাও, বাবল দেখা যাবে"
+        overlayBtn.text = if (on) "🫧 ওভারলে বন্ধ করো" else "🫧 ওভারলে চালু করো"
+        statusLabel.text = if (on) "✅ ওভারলে চলছে — গেম/কল/Messenger/imo/WhatsApp-এ যাও, বাবল দেখা যাবে"
             else if (!Settings.canDrawOverlays(this)) "প্রথমে ওভারলে পারমিশন লাগবে"
             else "ওভারলে পারমিশন দেওয়া আছে"
     }
@@ -408,17 +605,38 @@ class MainActivity : Activity() {
 
     private fun showGuide() {
         AlertDialog.Builder(this)
-            .setTitle("ব্যবহার গাইড")
+            .setTitle("📖 ব্যবহার গাইড")
             .setMessage(
                 "১) 'ওভারলে চালু করো' চাপো, পারমিশন চাইলে অনুমতি দাও।\n" +
-                "২) গেম বা কল খোলো — পাশে SF বাবল ভেসে থাকবে, টেনে সরাতে পারবে।\n" +
-                "৩) বাবলে ট্যাপ করলে ৩-কলাম সাউন্ড প্যানেল খুলবে, যেকোনো কার্ডে ট্যাপ করলেই বাজবে।\n" +
-                "৪) ক্যাটাগরি, সার্চ আর পছন্দ (লং-প্রেস) দিয়ে দ্রুত খুঁজো।\n" +
-                "৫) নিজের mp3/wav/ogg ক্লিপ যোগ করে .sfvoice প্যাক বানিয়ে শেয়ার করো।\n" +
-                "৬) বন্ধ করতে নোটিফিকেশনের Stop বা অ্যাপের বাটন ব্যবহার করো।\n\n" +
+                "২) গেম, কল, Messenger, imo বা WhatsApp খোলো — পাশে লোগো বাবল ভেসে থাকবে, টেনে সরাতে পারবে, ছাড়লে ধারে লেগে যাবে।\n" +
+                "৩) বাবলে ট্যাপ করলে সাউন্ড প্যানেল খুলবে — প্রিসেট, ক্যাটাগরি বেছে যেকোনো কার্ডে ট্যাপ করলেই বাজবে।\n" +
+                "৪) মেয়ে ভয়েস/কার্টুন প্রিসেট বেছে ফ্রেজ বাজাও — এগুলো অরিজিনাল স্টাইল, আসল চরিত্রের ভয়েস নয়।\n" +
+                "৫) সার্চ, পছন্দ (লং-প্রেস) আর সাম্প্রতিক দিয়ে দ্রুত খুঁজো।\n" +
+                "৬) নিজের mp3/wav/ogg ক্লিপ যোগ করে .sfvoice প্যাক বানিয়ে শেয়ার করো।\n" +
+                "৭) বন্ধ করতে নোটিফিকেশনের Stop বা অ্যাপের বাটন ব্যবহার করো।\n\n" +
                 "মনে রেখো: সাউন্ড স্পিকার দিয়ে বাজে। নন-রুট ফোনে কল/গেমের মাইক লাইনে সরাসরি অডিও পাঠানো যায় না — কাছের মাইক ধরলে শোনা যাবে, ফলাফল ডিভাইসভেদে বদলায়।"
             )
             .setPositiveButton("বুঝেছি", null).show()
+    }
+
+    private fun showBatteryGuide() {
+        AlertDialog.Builder(this)
+            .setTitle("🔋 ব্যাটারি / অটোস্টার্ট (HyperOS/MIUI)")
+            .setMessage(
+                "বাবল যেন মাঝপথে বন্ধ না হয়:\n\n" +
+                "১) Settings → Apps → Shadow FF Voice → Battery saver → No restrictions সিলেক্ট করো।\n" +
+                "২) একই জায়গায় Autostart ON করো।\n" +
+                "৩) 'Display over other apps' অনুমতি ON রাখো।\n" +
+                "৪) Recent apps-এ অ্যাপটা লক করে রাখো (নিচে টেনে লক আইকন)।\n\n" +
+                "নিচের বাটনে সরাসরি অ্যাপ সেটিংস খুলবে।"
+            )
+            .setPositiveButton("অ্যাপ সেটিংস খোলো") { _, _ ->
+                try {
+                    startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:$packageName")))
+                } catch (e: Exception) { toast("সেটিংস খোলা যায়নি") }
+            }
+            .setNegativeButton("পরে", null).show()
     }
 
     private fun showRootInfo() {

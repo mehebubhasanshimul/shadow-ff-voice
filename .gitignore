@@ -3,3 +3,7 @@ app/build/
 .gradle/
 local.properties
 *.apk
+*.keystore
+app/src/main/res/drawable-nodpi/*.jpg
+app/src/main/res/drawable-nodpi/*.png
+logo.png

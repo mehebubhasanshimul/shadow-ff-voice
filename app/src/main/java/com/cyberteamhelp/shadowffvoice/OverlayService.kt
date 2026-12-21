@@ -5,28 +5,36 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.os.Build
 import android.os.IBinder
+import android.os.VibrationEffect
+import android.os.Vibrator
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.widget.FrameLayout
 import android.widget.GridView
+import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
-import android.widget.Toast
 import kotlin.math.abs
 
 class OverlayService : Service() {
     private lateinit var wm: WindowManager
-    private var bubble: TextView? = null
+    private var bubble: FrameLayout? = null
     private var panel: LinearLayout? = null
-    private var panelParams: WindowManager.LayoutParams? = null
     private var category = "সব"
+    private var wave: WaveView? = null
+
+    private val soundListener: (Boolean, String) -> Unit = { playing, _ ->
+        wave?.playing = playing
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -34,6 +42,9 @@ class OverlayService : Service() {
         super.onCreate()
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         SoundEngine.init(this)
+        SoundEngine.loadFromPrefs(this)
+        Ui.themeId = getSharedPreferences("cth", MODE_PRIVATE).getString("theme", "neon") ?: "neon"
+        SoundEngine.addListener(soundListener)
         RunningState.overlayOn = true
         startForeground(NOTIF_ID, buildNotification())
         showBubble()
@@ -46,10 +57,11 @@ class OverlayService : Service() {
 
     override fun onDestroy() {
         RunningState.overlayOn = false
+        SoundEngine.removeListener(soundListener)
         SoundEngine.stop()
         bubble?.let { try { wm.removeView(it) } catch (e: Exception) { } }
         panel?.let { try { wm.removeView(it) } catch (e: Exception) { } }
-        bubble = null; panel = null
+        bubble = null; panel = null; wave = null
         super.onDestroy()
     }
 
@@ -67,8 +79,8 @@ class OverlayService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         return Notification.Builder(this, CHANNEL)
-            .setContentTitle("Shadow FF Voice চলছে")
-            .setContentText("ফ্লোটিং বাবল থেকে সাউন্ড বাজাও")
+            .setContentTitle("Shadow FF Voice চলছে 🎤")
+            .setContentText("ফ্লোটিং বাবল থেকে সাউন্ড বাজাও — গেম/কল/Messenger/imo/WhatsApp")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentIntent(openIntent)
             .addAction(Notification.Action.Builder(null, "Stop", stopIntent).build())
@@ -87,18 +99,42 @@ class OverlayService : Service() {
         }
     }
 
+    private fun vibrate() {
+        if (!getSharedPreferences("cth", MODE_PRIVATE).getBoolean("vibrate", true)) return
+        try {
+            val v = getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+            if (Build.VERSION.SDK_INT >= 26)
+                v.vibrate(VibrationEffect.createOneShot(35, VibrationEffect.DEFAULT_AMPLITUDE))
+            else @Suppress("DEPRECATION") v.vibrate(35)
+        } catch (e: Exception) { }
+    }
+
     private fun showBubble() {
         if (bubble != null) return
-        val size = Ui.dp(this, 60)
-        val b = TextView(this).apply {
-            text = "SF"; textSize = 15f; gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            background = Ui.gradient(Color.parseColor("#0077FF"), Ui.PINK, size / 2)
-            elevation = Ui.dp(this@OverlayService, 8).toFloat()
+        val prefs = getSharedPreferences("cth", MODE_PRIVATE)
+        val size = Ui.dp(this, prefs.getInt("bubbleSize", 62).coerceIn(44, 110))
+        val alphaPct = prefs.getInt("bubbleAlpha", 100).coerceIn(30, 100)
+        val b = FrameLayout(this).apply {
+            background = Ui.accentGradient(size / 2)
+            elevation = Ui.dp(this@OverlayService, 10).toFloat()
+            alpha = alphaPct / 100f
+            clipToOutline = true
         }
+        b.addView(ImageView(this).apply {
+            setImageResource(R.drawable.logo)
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            layoutParams = FrameLayout.LayoutParams(size, size)
+        })
+        val mic = TextView(this).apply {
+            text = "🎤"; textSize = 15f; gravity = Gravity.CENTER
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.END)
+        }
+        b.addView(mic)
+        Ui.bounce(mic)
         val params = overlayParams(size, size, false).apply {
-            x = resources.displayMetrics.widthPixels - size - Ui.dp(this@OverlayService, 12)
+            x = resources.displayMetrics.widthPixels - size - Ui.dp(this@OverlayService, 10)
             y = Ui.dp(this@OverlayService, 180)
         }
         var downX = 0f; var downY = 0f; var startX = 0; var startY = 0; var moved = false
@@ -114,7 +150,18 @@ class OverlayService : Service() {
                     try { wm.updateViewLayout(b, params) } catch (e: Exception) { }
                     true
                 }
-                MotionEvent.ACTION_UP -> { if (!moved) togglePanel(); true }
+                MotionEvent.ACTION_UP -> {
+                    if (!moved) { Ui.pop(b); togglePanel() }
+                    else {
+                        // snap to nearest screen edge
+                        val screenW = resources.displayMetrics.widthPixels
+                        params.x = if (params.x + size / 2 < screenW / 2) Ui.dp(this, 6)
+                                   else screenW - size - Ui.dp(this, 6)
+                        params.y = params.y.coerceIn(0, resources.displayMetrics.heightPixels - size)
+                        try { wm.updateViewLayout(b, params) } catch (e: Exception) { }
+                    }
+                    true
+                }
                 else -> false
             }
         }
@@ -128,34 +175,67 @@ class OverlayService : Service() {
 
     private fun hidePanel() {
         panel?.let { try { wm.removeView(it) } catch (e: Exception) { } }
-        panel = null
+        panel = null; wave = null
     }
 
     private fun allClips(): List<Clip> = Phrases.builtIn + ClipStore.custom(this)
 
     private fun showPanel() {
-        val w = (resources.displayMetrics.widthPixels * 0.92).toInt()
-        val h = (resources.displayMetrics.heightPixels * 0.62).toInt()
+        SoundEngine.loadFromPrefs(this)
+        val w = (resources.displayMetrics.widthPixels * 0.96).toInt()
+        val h = (resources.displayMetrics.heightPixels * 0.72).toInt()
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = Ui.bg(Color.parseColor("#0B1430"), Ui.dp(this@OverlayService, 20), Ui.CYAN, 1)
+            background = Ui.bg(Color.argb(242, 11, 20, 48), Ui.dp(this@OverlayService, 22), Ui.CYAN, 1)
             setPadding(Ui.dp(this@OverlayService, 14), Ui.dp(this@OverlayService, 12),
                 Ui.dp(this@OverlayService, 14), Ui.dp(this@OverlayService, 12))
         }
-        // Header
-        val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        header.addView(Ui.label(this, "Shadow FF Voice", 17f, Ui.CYAN, true).apply {
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        // Banner header image
+        val bannerWrap = FrameLayout(this).apply {
+            background = Ui.bg(Color.TRANSPARENT, Ui.dp(this@OverlayService, 16))
+            clipToOutline = true
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, Ui.dp(this@OverlayService, 96))
+        }
+        bannerWrap.addView(ImageView(this).apply {
+            setImageResource(R.drawable.banner)
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
         })
-        header.addView(Ui.chip(this, "Stop", false).apply { setOnClickListener { SoundEngine.stop() } })
-        header.addView(Ui.chip(this, "বন্ধ", false).apply { setOnClickListener { hidePanel() } })
+        root.addView(bannerWrap)
+
+        // Header row
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, Ui.dp(this@OverlayService, 8), 0, 0)
+        }
+        val title = Ui.label(this, "🎤 Shadow FF Voice", 16f, Ui.CYAN, true).apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        header.addView(title)
+        header.addView(Ui.chip(this, "⏹ Stop", false).apply { setOnClickListener { SoundEngine.stop() } })
+        header.addView(Ui.chip(this, "✖ বন্ধ", false).apply { setOnClickListener { hidePanel() } })
         root.addView(header)
 
+        // Wave visualizer
+        wave = WaveView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, Ui.dp(this@OverlayService, 44))
+        }
+        root.addView(wave)
+
+        // Quick preset chips
+        val presetRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        root.addView(HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false; addView(presetRow)
+        })
         // Category chips
         val chipRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val chipScroll = android.widget.HorizontalScrollView(this).apply {
+        root.addView(HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false; addView(chipRow)
-        }
+            setPadding(0, Ui.dp(this@OverlayService, 8), 0, 0)
+        })
         val grid = GridView(this).apply {
             numColumns = 3
             horizontalSpacing = Ui.dp(this@OverlayService, 8)
@@ -163,38 +243,58 @@ class OverlayService : Service() {
             setPadding(0, Ui.dp(this@OverlayService, 10), 0, 0)
         }
         fun refresh() {
+            presetRow.removeAllViews()
+            Presets.all.forEach { p ->
+                presetRow.addView(Ui.chip(this, p.emoji + " " + p.name, SoundEngine.presetId == p.id).apply {
+                    setOnClickListener {
+                        SoundEngine.presetId = p.id
+                        getSharedPreferences("cth", MODE_PRIVATE).edit()
+                            .putString("preset", p.id).putString("effect", p.id).apply()
+                        vibrate(); refresh()
+                    }
+                })
+            }
             chipRow.removeAllViews()
             Phrases.categories.forEach { cat ->
-                chipRow.addView(Ui.chip(this, cat, cat == category).apply {
+                val label = (Phrases.categoryEmoji[cat] ?: "") + " " + cat
+                chipRow.addView(Ui.chip(this, label, cat == category).apply {
                     setOnClickListener { category = cat; refresh() }
                 })
             }
             val prefs = getSharedPreferences("cth", MODE_PRIVATE)
             val favs = prefs.getStringSet("favs", emptySet()) ?: emptySet()
+            val recent = (prefs.getString("recent", "") ?: "").split(",").filter { it.isNotEmpty() }
             val clips = allClips().filter {
                 when (category) {
                     "সব" -> true
                     "পছন্দ" -> it.id in favs
+                    "সাম্প্রতিক" -> it.id in recent
                     else -> it.category == category
                 }
+            }.let { list ->
+                if (category == "সাম্প্রতিক") list.sortedBy { recent.indexOf(it.id) } else list
             }
-            grid.adapter = ClipAdapter(this, clips, favs) { clip -> SoundEngine.play(this, clip) }
+            grid.adapter = ClipAdapter(this, clips, favs) { clip ->
+                vibrate()
+                SoundEngine.play(this, clip)
+            }
         }
         refresh()
-        root.addView(chipScroll)
         root.addView(grid, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         root.addView(Ui.label(this,
-            "গেম/কলের উপরে বাজবে স্পিকার দিয়ে। মাইকে সরাসরি ঢোকানো নন-রুটে সম্ভব নয়।",
+            "🎮 গেম/কল/Messenger/imo/WhatsApp-এর উপরে স্পিকার দিয়ে বাজবে। মাইকে সরাসরি ঢোকানো নন-রুটে সম্ভব নয়।",
             11f, Ui.MUTED).apply { setPadding(0, Ui.dp(this@OverlayService, 8), 0, 0) })
 
         val params = overlayParams(w, h, true).apply {
             x = (resources.displayMetrics.widthPixels - w) / 2
-            y = Ui.dp(this@OverlayService, 90)
+            y = Ui.dp(this@OverlayService, 70)
         }
-        panelParams = params
         panel = root
         wm.addView(root, params)
+        // entrance animation
+        root.alpha = 0f; root.scaleX = 0.92f; root.scaleY = 0.92f
+        root.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(220).start()
     }
 
     companion object {
