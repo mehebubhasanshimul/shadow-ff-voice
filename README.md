@@ -1,9 +1,10 @@
-# Shadow FF Voice v2.2.0 🎤
+# Shadow FF Voice v2.3.0 🎤
 
 গেমিং আর কলের ফ্লোটিং সাউন্ডবোর্ড — **MEHEBUB HASAN SHIMUL · CYBER TEAM HELP**
 
 
 ## ফিচার
+- ✨ **v2.3.0 পলিশ + ফুল অডিট**: প্রথমবার ৩-ধাপ onboarding, খালি ক্যাটাগরি/সার্চে empty state + সাউন্ড সংখ্যা, TTS ready হওয়ার আগের ট্যাপ হারায় না, Loop এখন ফ্রেজেও কাজ করে, লম্বা লেখা chunk করে বলে, গ্রিড cell recycle (স্ক্রল স্মুথ, অ্যানিমেটর লিক বন্ধ), Live Changer দ্রুত stop→start race ফিক্স, প্যাক/ক্লিপ ইমপোর্টে সাইজ সীমা ও ক্র্যাশ সুরক্ষা, ওভারলে বাবল স্ক্রিনের বাইরে হারায় না, প্যানেলে লং-প্রেসে পছন্দ যোগ/বাদ, পারমিশন বাতিল হলে ক্র্যাশের বদলে বাংলা মেসেজ। টেস্টারদের জন্য [TESTING.md](TESTING.md) চেকলিস্ট।
 - 🔴 **Live Voice (v2.1.0)**: লেখা টাইপ করে সিলেক্ট করা প্রিসেট ভয়েসে সাথে সাথে Speak; 🎤 Hold-to-Talk — মাইকে বাংলা/English বললে লেখা দেখায়, এডিট করা যায়, প্রিসেট ভয়েসে বলে দেয়; 🎧 Live Voice Changer — নিজের গলা লাইভ pitch-shift করে স্পিকারে শোনায় (হেডফোন ব্যবহার করো, ফিডব্যাক এড়াতে)। ওভারলে প্যানেলেও Live Voice quick access। মাইক পারমিশন লাগে, 🔴 LIVE ইন্ডিকেটর থাকে, কোনো রেকর্ডিং সেভ/আপলোড হয় না, প্যানেল/সার্ভিস বন্ধ হলে চেঞ্জার থামে।
 - 🎮 **Game Mic Mode (v2.2.0)**: গেমের মাইক ON রেখে স্বাভাবিকভাবে কথা বলো — low-latency লাইভ কনভার্ট ভয়েস (noise-gate + echo control + জোরে স্পিকার আউটপুট) স্পিকার দিয়ে বাজে, গেমের মাইক সেটাই ধরে টিমকে শোনায়। Phrase Mode-ও (🎤 চেপে ধরে বললে প্রিসেট ভয়েসে ফিরে বাজে) গেম মাইক ON রেখে চলে। সৎ সীমা: নন-রুটে গেম মাইক লাইনে সরাসরি ইনজেকশন/ভার্চুয়াল মাইক সম্ভব নয় — এটা স্পিকার→গেম মাইক পিকআপ, স্পিকার খোলা রাখতে হবে।
 - 🫧 ফ্লোটিং লোগো বাবল + প্যানেল — গেম, কল, Messenger, imo, WhatsApp সব অ্যাপের উপরে; ড্র্যাগ + ধারে snap, নোটিফিকেশনে Stop
@@ -26,4 +27,4 @@
 GitHub Actions: `docs/github-actions-build.yml` ফাইলটা `.github/workflows/build.yml` হিসেবে পেস্ট করলেই APK বিল্ড + Release হবে।
 লোকাল: `gradle assembleDebug` (JDK 17, Android SDK 34)
 
-Package: `com.cyberteamhelp.shadowffvoice` · Version 2.2.0
+Package: `com.cyberteamhelp.shadowffvoice` · Version 2.3.0 (minSdk 26, targetSdk 34)

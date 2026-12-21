@@ -41,10 +41,10 @@ object LiveVoiceChanger {
      *  This is acoustic pickup, NOT injection into the game mic uplink. */
     @Volatile var gameMicMode = false
         private set
-    private var audioManager: AudioManager? = null
-    private var savedMusicVolume = -1
-    private var effects = mutableListOf<android.media.audiofx.AudioEffect>()
-
+    // Session generation: a stopped session's thread may still be exiting
+    // when a new one starts (stop -> start from Game Mic button). Its
+    // cleanup must not kill the new session or restore its volume.
+    @Volatile private var generation = 0
     private var thread: Thread? = null
     private val main = Handler(Looper.getMainLooper())
     private val listeners = mutableListOf<(Boolean) -> Unit>()
@@ -60,6 +60,14 @@ object LiveVoiceChanger {
     @SuppressLint("MissingPermission")
     fun start(ctx: Context, gameMic: Boolean = false): Boolean {
         if (running) return true
+        // Wait briefly for a previous session to release mic/speaker,
+        // otherwise AudioRecord can fail with "mic busy" on quick restart.
+        try { thread?.join(700) } catch (e: Exception) { }
+        if (running) return true
+        val gen = ++generation
+        val effects = mutableListOf<android.media.audiofx.AudioEffect>()
+        var savedMusicVolume = -1
+        var audioManager: AudioManager? = null
         gameMicMode = gameMic
         pitchFactor = (SoundEngine.preset.pitch * SoundEngine.pitch).coerceIn(0.4f, 2.4f)
         val sampleRate = 44100
@@ -123,18 +131,23 @@ object LiveVoiceChanger {
         notifyState()
         thread = Thread {
             try {
-                runLoop(record, track, sampleRate)
+                runLoop(record, track, sampleRate, gen)
             } catch (e: Exception) {
             } finally {
                 try { record.stop() } catch (e: Exception) { }
                 try { record.release() } catch (e: Exception) { }
                 try { track.stop() } catch (e: Exception) { }
                 try { track.release() } catch (e: Exception) { }
-                level = 0f
                 effects.forEach { try { it.release() } catch (e: Exception) { } }
-                effects.clear()
-                restoreVolume()
-                if (running) { running = false; notifyState() }
+                // Restore this session's saved volume only.
+                try {
+                    if (savedMusicVolume >= 0)
+                        audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, savedMusicVolume, 0)
+                } catch (e: Exception) { }
+                if (gen == generation) {
+                    level = 0f
+                    if (running) { running = false; notifyState() }
+                }
             }
         }.apply { isDaemon = true; name = "live-voice-changer"; start() }
         return true
@@ -143,17 +156,10 @@ object LiveVoiceChanger {
     fun stop() {
         if (!running) return
         running = false
-        restoreVolume()
+        generation++
         notifyState()
-        // Thread exits on its next read/write cycle and releases devices.
-    }
-
-    private fun restoreVolume() {
-        try {
-            if (savedMusicVolume >= 0)
-                audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, savedMusicVolume, 0)
-        } catch (e: Exception) { }
-        savedMusicVolume = -1
+        // Thread exits on its next read/write cycle, releases devices and
+        // restores the media volume it saved.
     }
 
     fun refreshPitch() {
@@ -165,7 +171,7 @@ object LiveVoiceChanger {
      * the pitch factor, overlap-added every 256 samples. Read position
      * advances at real-time rate, so duration/latency stay constant.
      */
-    private fun runLoop(record: AudioRecord, track: AudioTrack, sampleRate: Int) {
+    private fun runLoop(record: AudioRecord, track: AudioTrack, sampleRate: Int, gen: Int) {
         val ringSize = 32768
         val ring = FloatArray(ringSize)
         var writePos = 0L
@@ -183,7 +189,7 @@ object LiveVoiceChanger {
         val outBuf = ShortArray(hop)
         record.startRecording()
         track.play()
-        while (running) {
+        while (running && gen == generation) {
             val n = record.read(inBuf, 0, inBuf.size)
             if (n <= 0) {
                 if (n == AudioRecord.ERROR_INVALID_OPERATION || n == AudioRecord.ERROR_BAD_VALUE) break
@@ -201,7 +207,7 @@ object LiveVoiceChanger {
             val target = writePos - lag
             if (abs(readPos - target) > sampleRate / 2) readPos = target
             // Emit grains while enough input is buffered ahead of readPos.
-            while (running && readPos + (grain * 2.5f).toLong() < writePos) {
+            while (running && gen == generation && readPos + (grain * 2.5f).toLong() < writePos) {
                 val pitch = pitchFactor
                 for (i in 0 until grain) {
                     val src = readPos + (i * pitch).toLong()
@@ -227,7 +233,7 @@ object LiveVoiceChanger {
                 ola.fill(0f, grain - hop, grain)
                 readPos += hop
                 var written = 0
-                while (running && written < hop) {
+                while (running && gen == generation && written < hop) {
                     val w = track.write(outBuf, written, hop - written)
                     if (w <= 0) break
                     written += w
@@ -276,6 +282,12 @@ class HoldToTalk(
                         SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
                             "নেটওয়ার্ক লাগবে (অনলাইন রিকগনিশন)"
                         SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "রিকগনাইজার ব্যস্ত, একটু পরে চেষ্টা করো"
+                        SpeechRecognizer.ERROR_AUDIO -> "মাইক থেকে অডিও পাওয়া যায়নি"
+                        SpeechRecognizer.ERROR_CLIENT -> "রিকগনিশন বন্ধ হয়েছে, আবার চেষ্টা করো"
+                        SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED,
+                        SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ->
+                            "এই ভাষার ভয়েস রিকগনিশন ফোনে নেই — English বেছে দেখো"
+                        SpeechRecognizer.ERROR_TOO_MANY_REQUESTS -> "অনেকবার চেষ্টা হয়েছে, একটু পরে আবার করো"
                         else -> "রিকগনিশন এরর ($error)"
                     }
                     onError(msg)

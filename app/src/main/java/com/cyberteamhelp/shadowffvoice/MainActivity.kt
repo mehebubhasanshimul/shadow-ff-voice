@@ -52,7 +52,10 @@ class MainActivity : Activity() {
     private lateinit var holdBtn: android.widget.Button
     private var liveLang = "bn-BD"
     private var pendingMicAction: String? = null
-    private val holdToTalk by lazy {
+    private var savedLiveText = ""
+    private lateinit var emptyLabel: TextView
+    private lateinit var countLabel: TextView
+    private val holdToTalkDelegate = lazy {
         HoldToTalk(this,
             onPartial = { t -> if (::liveStatus.isInitialized) liveStatus.text = "🎤 $t" },
             onFinal = { t ->
@@ -64,6 +67,7 @@ class MainActivity : Activity() {
             },
             onError = { msg -> if (::liveStatus.isInitialized) liveStatus.text = "⚠️ $msg" })
     }
+    private val holdToTalk: HoldToTalk get() = holdToTalkDelegate.value
     private val changerListener: (Boolean) -> Unit = { running ->
         if (::changerBtn.isInitialized) updateChangerUi(running)
     }
@@ -76,7 +80,10 @@ class MainActivity : Activity() {
 
     private val soundListener: (Boolean, String) -> Unit = { playing, title ->
         if (::wave.isInitialized) wave.playing = playing
-        if (::statusLabel.isInitialized && playing) statusLabel.text = "🎤 বাজছে: $title"
+        if (::statusLabel.isInitialized) {
+            if (playing) statusLabel.text = "🎤 বাজছে: $title"
+            else if (title.startsWith("⚠️")) statusLabel.text = title
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -94,12 +101,33 @@ class MainActivity : Activity() {
         SoundEngine.addListener(soundListener)
         LiveVoiceChanger.addListener(changerListener)
         refresh()
+        maybeShowOnboarding()
+    }
+
+    /** First-run 3-step onboarding so testers understand it in seconds. */
+    private fun maybeShowOnboarding() {
+        if (prefs.getBoolean("onboarded_v23", false)) return
+        prefs.edit().putBoolean("onboarded_v23", true).apply()
+        AlertDialog.Builder(this)
+            .setTitle("👋 Shadow FF Voice-এ স্বাগতম!")
+            .setMessage(
+                "৩ ধাপে শুরু করো:\n\n" +
+                "১) 🫧 ওভারলে চালু করো — পারমিশন চাইলে 'অন্য অ্যাপের উপরে দেখাও' অনুমতি দাও। গেম/কল/Messenger/imo/WhatsApp-এর উপরে লোগো বাবল ভেসে থাকবে।\n\n" +
+                "২) 🎭 প্রিসেট বেছে নাও (Cute Girl / Cartoon ইত্যাদি), তারপর যেকোনো ফ্রেজ কার্ডে ট্যাপ করলেই সেই ভয়েসে বাজবে। 🔴 Live Voice-এ নিজের কথা লিখে বা মাইকে বলেও শোনাতে পারবে।\n\n" +
+                "৩) 🎮 গেমে টিমকে শোনাতে Game Mic Mode: গেমের মাইক ON রেখে বাবল থেকে Game Mic চালু করে স্বাভাবিকভাবে কথা বলো — বদলানো ভয়েস স্পিকার দিয়ে বাজবে, গেমের মাইক সেটা ধরবে।\n\n" +
+                "সৎ তথ্য: নন-রুট ফোনে কল/গেমের মাইক লাইনে সরাসরি অডিও ঢোকানো যায় না — সব সাউন্ড স্পিকার দিয়ে বাজে, কাছের মাইক ধরে। তাই স্পিকার খোলা ও ফোন কাছে রাখলে সবচেয়ে ভালো ফল পাবে।"
+            )
+            .setPositiveButton("শুরু করো 🚀", null)
+            .setNegativeButton("পুরো গাইড") { _, _ -> showGuide() }
+            .show()
     }
 
     override fun onDestroy() {
         SoundEngine.removeListener(soundListener)
         LiveVoiceChanger.removeListener(changerListener)
-        try { holdToTalk.cancel() } catch (e: Exception) { }
+        // Only touch the recognizer if it was ever created.
+        if (holdToTalkDelegate.isInitialized())
+            try { holdToTalk.cancel() } catch (e: Exception) { }
         if (!RunningState.overlayOn) LiveVoiceChanger.stop()
         super.onDestroy()
     }
@@ -233,6 +261,7 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this@MainActivity, 190))
         }
         bannerWrap.addView(ImageView(this).apply {
+            contentDescription = "Shadow FF Voice ব্যানার"
             setImageResource(R.drawable.banner)
             scaleType = ImageView.ScaleType.CENTER_CROP
             layoutParams = FrameLayout.LayoutParams(
@@ -262,7 +291,7 @@ class MainActivity : Activity() {
             Ui.bounce(tv, i * 140L)
         }
         root.addView(emojiRow)
-        root.addView(Ui.label(this, "MEHEBUB HASAN SHIMUL · CYBER TEAM HELP · v2.2.0", 11f, Ui.MUTED).apply {
+        root.addView(Ui.label(this, "MEHEBUB HASAN SHIMUL · CYBER TEAM HELP · v2.3.0", 11f, Ui.MUTED).apply {
             gravity = Gravity.CENTER; setPadding(0, Ui.dp(this@MainActivity, 6), 0, 0)
         })
 
@@ -308,6 +337,7 @@ class MainActivity : Activity() {
             12f, Ui.MUTED).apply { setPadding(0, Ui.dp(this@MainActivity, 6), 0, Ui.dp(this@MainActivity, 10)) })
         liveInput = EditText(this).apply {
             hint = "এখানে লেখো... যেমন: হ্যালো বন্ধু, কেমন আছো?"
+            if (savedLiveText.isNotEmpty()) setText(savedLiveText)
             setHintTextColor(Ui.MUTED); setTextColor(Color.WHITE); textSize = 15f
             minLines = 2
             background = Ui.bg(Color.argb(225, 16, 26, 54), Ui.dp(this@MainActivity, 16),
@@ -427,6 +457,7 @@ class MainActivity : Activity() {
         // Search
         val search = EditText(this).apply {
             hint = "🔍 সাউন্ড খুঁজো... (${Phrases.builtIn.size}+ ফ্রেজ)"
+            if (query.isNotEmpty()) setText(query)
             setHintTextColor(Ui.MUTED); setTextColor(Color.WHITE); textSize = 15f
             background = Ui.bg(Color.argb(225, 16, 26, 54), Ui.dp(this@MainActivity, 16),
                 Color.parseColor("#2A3A6E"), 1)
@@ -449,6 +480,22 @@ class MainActivity : Activity() {
             setPadding(0, Ui.dp(this@MainActivity, 12), 0, 0)
         })
 
+        countLabel = Ui.label(this, "", 12f, Ui.GOLD, true).apply {
+            setPadding(0, Ui.dp(this@MainActivity, 12), 0, 0)
+        }
+        root.addView(countLabel)
+        emptyLabel = Ui.label(this, "", 14f, Ui.MUTED).apply {
+            gravity = Gravity.CENTER
+            setPadding(Ui.dp(this@MainActivity, 16), Ui.dp(this@MainActivity, 26),
+                Ui.dp(this@MainActivity, 16), Ui.dp(this@MainActivity, 26))
+            background = Ui.bg(Color.argb(200, 16, 26, 54), Ui.dp(this@MainActivity, 16),
+                Color.parseColor("#2A3A6E"), 1)
+            visibility = View.GONE
+            val lp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            lp.setMargins(0, Ui.dp(this@MainActivity, 10), 0, 0); layoutParams = lp
+        }
+        root.addView(emptyLabel)
         grid = GridView(this).apply {
             numColumns = 3
             horizontalSpacing = Ui.dp(this@MainActivity, 9)
@@ -503,11 +550,13 @@ class MainActivity : Activity() {
         setCard.addView(switchRow("ভাইব্রেশন", prefs.getBoolean("vibrate", true)) { on ->
             prefs.edit().putBoolean("vibrate", on).apply(); if (on) vibrate()
         })
-        setCard.addView(sliderRow("বাবল সাইজ", prefs.getInt("bubbleSize", 62) - 44) { p ->
+        setCard.addView(sliderRow("বাবল সাইজ",
+            prefs.getInt("bubbleSize", 62).coerceIn(44, 100) - 44, 56) { p ->
             prefs.edit().putInt("bubbleSize", 44 + p).apply()
         })
-        setCard.addView(sliderRow("বাবল স্বচ্ছতা", prefs.getInt("bubbleAlpha", 100)) { p ->
-            prefs.edit().putInt("bubbleAlpha", p.coerceIn(30, 100)).apply()
+        setCard.addView(sliderRow("বাবল স্বচ্ছতা",
+            ((prefs.getInt("bubbleAlpha", 100).coerceIn(30, 100) - 30) * 100 / 70)) { p ->
+            prefs.edit().putInt("bubbleAlpha", 30 + p * 70 / 100).apply()
         })
         setCard.addView(Ui.label(this, "বাবল সাইজ/স্বচ্ছতা ওভারলে আবার চালু করলে কার্যকর হবে।",
             11f, Ui.MUTED).apply { setPadding(0, Ui.dp(this@MainActivity, 6), 0, 0) })
@@ -586,6 +635,7 @@ class MainActivity : Activity() {
             setPadding(0, Ui.dp(this@MainActivity, 14), 0, 0)
         }
         devRow.addView(ImageView(this).apply {
+            contentDescription = "Shadow FF Voice লোগো"
             setImageResource(R.drawable.logo)
             val s = Ui.dp(this@MainActivity, 56)
             layoutParams = LinearLayout.LayoutParams(s, s)
@@ -593,7 +643,7 @@ class MainActivity : Activity() {
             clipToOutline = true
         })
         devRow.addView(Ui.label(this,
-            "ডেভেলপার: MEHEBUB HASAN SHIMUL\nCYBER TEAM HELP · Shadow FF Voice v2.2.0",
+            "ডেভেলপার: MEHEBUB HASAN SHIMUL\nCYBER TEAM HELP · Shadow FF Voice v2.3.0",
             12f, Ui.MUTED).apply { setPadding(Ui.dp(this@MainActivity, 12), 0, 0, 0) })
         infoCard.addView(devRow)
         root.addView(infoCard)
@@ -622,7 +672,8 @@ class MainActivity : Activity() {
         return row
     }
 
-    private fun sliderRow(title: String, initial: Int, onChange: (Int) -> Unit): LinearLayout {
+    private fun sliderRow(title: String, initial: Int, maxVal: Int = 100,
+                          onChange: (Int) -> Unit): LinearLayout {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
             setPadding(0, Ui.dp(this@MainActivity, 8), 0, 0)
@@ -632,7 +683,7 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT)
         })
         row.addView(SeekBar(this).apply {
-            max = 100; progress = initial.coerceIn(0, 100)
+            max = maxVal; progress = initial.coerceIn(0, maxVal)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) { if (fromUser) onChange(p) }
@@ -670,6 +721,7 @@ class MainActivity : Activity() {
             themeRow.addView(Ui.chip(this, name, Ui.themeId == id).apply {
                 setOnClickListener {
                     Ui.themeId = id; saveSettings()
+                    if (::liveInput.isInitialized) savedLiveText = liveInput.text.toString()
                     setContentView(buildUi()); refresh()
                     toast("থিম বদলেছে: $name")
                 }
@@ -677,6 +729,7 @@ class MainActivity : Activity() {
         }
         refreshGrid()
         updateOverlayBtn()
+        if (::changerBtn.isInitialized) updateChangerUi(LiveVoiceChanger.running)
     }
 
     private fun refreshGrid() {
@@ -689,7 +742,8 @@ class MainActivity : Activity() {
                 "সাম্প্রতিক" -> c.id in recent
                 else -> c.category == category
             }
-            val qOk = query.isEmpty() || c.title.contains(query, true) || c.text.contains(query, true)
+            val qOk = query.isEmpty() || c.title.contains(query, true) ||
+                c.text.contains(query, true) || c.category.contains(query, true)
             catOk && qOk
         }.let { list ->
             if (category == "সাম্প্রতিক") list.sortedBy { recent.indexOf(it.id) } else list
@@ -699,8 +753,21 @@ class MainActivity : Activity() {
             SoundEngine.play(this, clip)
             statusLabel.text = "🎤 বাজছে: " + clip.title
         }
+        if (::countLabel.isInitialized)
+            countLabel.text = (Phrases.categoryEmoji[category] ?: "") + " " + category +
+                " · " + clips.size + "টি সাউন্ড"
+        if (::emptyLabel.isInitialized) {
+            emptyLabel.visibility = if (clips.isEmpty()) View.VISIBLE else View.GONE
+            emptyLabel.text = when {
+                query.isNotEmpty() -> "🔍 '" + query + "' দিয়ে কিছু পাওয়া যায়নি।\nঅন্য শব্দ লিখে দেখো।"
+                category == "পছন্দ" -> "⭐ এখনো পছন্দে কিছু নেই।\nযেকোনো কার্ড লং-প্রেস করে পছন্দে যোগ করো।"
+                category == "সাম্প্রতিক" -> "🕐 এখনো কিছু বাজানো হয়নি।\nএকটা কার্ডে ট্যাপ করলেই এখানে আসবে।"
+                category == "আমার ক্লিপ" -> "🎵 নিজের ক্লিপ এখনো যোগ করোনি।\nনিচের 'নিজের ক্লিপ ও প্যাক' থেকে mp3/wav/ogg যোগ করো।"
+                else -> "এখানে এখনো কিছু নেই।"
+            }
+        }
         val rows = (clips.size + 2) / 3
-        val h = if (rows == 0) Ui.dp(this, 40) else rows * Ui.dp(this, 126) + (rows - 1) * Ui.dp(this, 9)
+        val h = if (rows == 0) Ui.dp(this, 8) else rows * Ui.dp(this, 132) + (rows - 1) * Ui.dp(this, 9)
         grid.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, h)
     }
 

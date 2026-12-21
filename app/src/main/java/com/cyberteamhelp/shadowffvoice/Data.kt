@@ -201,10 +201,18 @@ object ClipStore {
         if (!f.exists()) return mutableListOf()
         return try {
             val arr = JSONArray(f.readText())
-            MutableList(arr.length()) { i ->
-                val o = arr.getJSONObject(i)
-                Clip(o.getString("id"), o.getString("title"), "আমার ক্লিপ", "", "bn", o.getString("file"))
-            }.filter { File(clipsDir(ctx), it.fileName).exists() }.toMutableList()
+            val out = mutableListOf<Clip>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val file = File(o.optString("file")).name
+                if (file.isEmpty()) continue
+                val clip = Clip(
+                    o.optString("id", "c$i"),
+                    o.optString("title", "আমার ক্লিপ").ifBlank { "আমার ক্লিপ" },
+                    "আমার ক্লিপ", "", "bn", file)
+                if (File(clipsDir(ctx), file).exists()) out.add(clip)
+            }
+            out
         } catch (e: Exception) { mutableListOf() }
     }
 
@@ -216,10 +224,12 @@ object ClipStore {
 
     fun displayName(ctx: Context, uri: Uri): String {
         var name = "clip"
-        ctx.contentResolver.query(uri, null, null, null, null)?.use { c ->
-            val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-            if (i >= 0 && c.moveToFirst()) name = c.getString(i) ?: name
-        }
+        try {
+            ctx.contentResolver.query(uri, null, null, null, null)?.use { c ->
+                val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (i >= 0 && c.moveToFirst()) name = c.getString(i) ?: name
+            }
+        } catch (e: Exception) { }
         return name
     }
 
@@ -230,7 +240,25 @@ object ClipStore {
         val id = "c" + System.currentTimeMillis()
         val fileName = "$id.$ext"
         val out = File(clipsDir(ctx), fileName)
-        ctx.contentResolver.openInputStream(uri)?.use { input -> out.outputStream().use { input.copyTo(it) } } ?: return null
+        try {
+            val input = ctx.contentResolver.openInputStream(uri) ?: return null
+            input.use { ins ->
+                out.outputStream().use { os ->
+                    val buf = ByteArray(64 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val n = ins.read(buf)
+                        if (n < 0) break
+                        total += n
+                        if (total > MAX_CLIP_BYTES) { out.delete(); return null }
+                        os.write(buf, 0, n)
+                    }
+                }
+            }
+            if (out.length() == 0L) { out.delete(); return null }
+        } catch (e: Exception) {
+            out.delete(); return null
+        }
         val title = raw.substringBeforeLast('.').ifBlank { "আমার ক্লিপ" }
         val clip = Clip(id, title, "আমার ক্লিপ", "", "bn", fileName)
         val list = custom(ctx); list.add(clip); save(ctx, list)
@@ -242,9 +270,10 @@ object ClipStore {
         save(ctx, custom(ctx).filter { it.id != clip.id })
     }
 
-    /** Export custom clips as .sfvoice (zip: manifest.json + audio/). Returns clip count. */
+    /** Export custom clips as .sfvoice (zip: manifest.json + audio/). Returns clip count, -1 on error. */
     fun exportPack(ctx: Context, uri: Uri): Int {
         val list = custom(ctx)
+        try {
         ctx.contentResolver.openOutputStream(uri)?.use { os ->
             ZipOutputStream(os).use { zip ->
                 val arr = JSONArray()
@@ -261,6 +290,7 @@ object ClipStore {
                 }
             }
         } ?: return -1
+        } catch (e: Exception) { return -1 }
         return list.size
     }
 
@@ -268,17 +298,26 @@ object ClipStore {
     fun importPack(ctx: Context, uri: Uri): Int {
         var manifest: JSONObject? = null
         val audio = mutableMapOf<String, ByteArray>()
+        var totalBytes = 0L
         try {
             ctx.contentResolver.openInputStream(uri)?.use { input ->
                 ZipInputStream(input).use { zip ->
                     var e = zip.nextEntry
                     while (e != null) {
                         val name = e.name
-                        // Zip-slip guard: only plain file names under audio/
-                        if (name == "manifest.json") manifest = JSONObject(zip.readBytes().toString(Charsets.UTF_8))
-                        else if (name.startsWith("audio/")) {
+                        // Zip-slip + zip-bomb guards: plain names under
+                        // audio/ only, per-file and total size caps.
+                        if (name == "manifest.json") {
+                            val bytes = readCapped(zip, 1024 * 1024) ?: return -1
+                            manifest = JSONObject(bytes.toString(Charsets.UTF_8))
+                        } else if (name.startsWith("audio/") && audio.size < MAX_PACK_CLIPS) {
                             val base = File(name).name
-                            if (base.isNotEmpty() && !base.contains("..")) audio[base] = zip.readBytes()
+                            if (base.isNotEmpty() && !base.contains("..")) {
+                                val bytes = readCapped(zip, MAX_CLIP_BYTES) ?: return -1
+                                totalBytes += bytes.size
+                                if (totalBytes > MAX_PACK_BYTES) return -1
+                                audio[base] = bytes
+                            }
                         }
                         zip.closeEntry(); e = zip.nextEntry
                     }
@@ -288,21 +327,41 @@ object ClipStore {
         val m = manifest ?: return -1
         val arr = m.optJSONArray("clips") ?: return -1
         val list = custom(ctx); var count = 0
-        for (i in 0 until arr.length()) {
-            val o = arr.getJSONObject(i)
+        for (i in 0 until minOf(arr.length(), MAX_PACK_CLIPS)) {
+            val o = arr.optJSONObject(i) ?: continue
             val src = File(o.optString("file")).name
             val bytes = audio[src] ?: continue
             val ext = src.substringAfterLast('.', "mp3").lowercase()
             if (ext !in listOf("mp3", "wav", "ogg", "m4a", "aac")) continue
             val id = "c" + System.currentTimeMillis() + "_" + i
             val fileName = "$id.$ext"
-            File(clipsDir(ctx), fileName).writeBytes(bytes)
-            list.add(Clip(id, o.optString("title", "আমার ক্লিপ"), "আমার ক্লিপ", "", "bn", fileName))
+            try { File(clipsDir(ctx), fileName).writeBytes(bytes) }
+            catch (e: Exception) { continue }
+            list.add(Clip(id, o.optString("title", "আমার ক্লিপ").ifBlank { "আমার ক্লিপ" },
+                "আমার ক্লিপ", "", "bn", fileName))
             count++
         }
-        save(ctx, list)
+        if (count > 0) save(ctx, list)
         return count
     }
+
+    private fun readCapped(zip: ZipInputStream, cap: Long): ByteArray? {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(64 * 1024)
+        var total = 0L
+        while (true) {
+            val n = zip.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > cap) return null
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
+
+    private const val MAX_CLIP_BYTES = 30L * 1024 * 1024
+    private const val MAX_PACK_BYTES = 120L * 1024 * 1024
+    private const val MAX_PACK_CLIPS = 200
 }
 
 object RootCheck {

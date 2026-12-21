@@ -20,9 +20,13 @@ aapt2 compile --dir app/src/main/res -o "$WORK/res.zip"
 sed 's|<manifest xmlns:android="http://schemas.android.com/apk/res/android">|<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.cyberteamhelp.shadowffvoice">\n    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />|' \
   app/src/main/AndroidManifest.xml > "$WORK/AndroidManifest.xml"
 grep -q uses-sdk "$WORK/AndroidManifest.xml" || { echo "uses-sdk injection failed"; exit 1; }
+# Version comes from app/build.gradle so the two can never drift apart.
+VCODE=$(grep -o "versionCode [0-9]*" app/build.gradle | head -1 | awk '{print $2}')
+VNAME=$(grep -o "versionName '[^']*'" app/build.gradle | head -1 | cut -d"'" -f2)
+[ -n "$VCODE" ] && [ -n "$VNAME" ] || { echo "version parse failed"; exit 1; }
 aapt2 link -o "$WORK/unsigned.apk" -I "$AJAR" --manifest "$WORK/AndroidManifest.xml" \
   --min-sdk-version 26 --target-sdk-version 34 \
-  --version-code 5 --version-name 2.2.0 \
+  --version-code "$VCODE" --version-name "$VNAME" \
   --java "$WORK/gen" "$WORK/res.zip"
 mkdir -p "$WORK/classes"
 kotlinc -classpath "$AJAR" -d "$WORK/classes" $(find app/src/main/java "$WORK/gen" -name '*.kt' -o -name '*.java')

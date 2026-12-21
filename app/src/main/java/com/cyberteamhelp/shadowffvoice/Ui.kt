@@ -74,7 +74,7 @@ object Ui {
             if (selected) setTypeface(typeface, android.graphics.Typeface.BOLD)
             background = if (selected) accentGradient(dp(ctx, 20))
                          else bg(CARD, dp(ctx, 20), Color.parseColor("#2A3A6E"), 1)
-            setPadding(dp(ctx, 14), dp(ctx, 7), dp(ctx, 14), dp(ctx, 7))
+            setPadding(dp(ctx, 14), dp(ctx, 9), dp(ctx, 14), dp(ctx, 9))
             val lp = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
             lp.setMargins(0, 0, dp(ctx, 8), 0); layoutParams = lp
@@ -89,20 +89,34 @@ object Ui {
         lp.setMargins(0, dp(ctx, 10), 0, 0); layoutParams = lp
     }
 
-    /** Animated emoji: gentle bounce + scale loop. */
+    /** Animated emoji: gentle bounce + scale loop. Animators are stored in
+     *  the view tag and cancelled on detach so recycled/rebuilt views do
+     *  not leak infinite animators. */
     fun bounce(v: View, delay: Long = 0) {
+        if (v.tag is List<*>) return // already bouncing (recycled cell)
         v.post {
-            val ty = ObjectAnimator.ofFloat(v, "translationY", 0f, -dp(v.context, 7).toFloat(), 0f).apply {
-                duration = 1100; repeatCount = ValueAnimator.INFINITE
-                interpolator = AccelerateDecelerateInterpolator(); startDelay = delay
-            }
-            val sx = ObjectAnimator.ofFloat(v, "scaleX", 1f, 1.18f, 1f).apply {
-                duration = 1100; repeatCount = ValueAnimator.INFINITE; startDelay = delay
-            }
-            val sy = ObjectAnimator.ofFloat(v, "scaleY", 1f, 1.18f, 1f).apply {
-                duration = 1100; repeatCount = ValueAnimator.INFINITE; startDelay = delay
-            }
-            ty.start(); sx.start(); sy.start()
+            if (v.tag is List<*>) return@post
+            val anims = listOf(
+                ObjectAnimator.ofFloat(v, "translationY", 0f, -dp(v.context, 7).toFloat(), 0f).apply {
+                    duration = 1100; repeatCount = ValueAnimator.INFINITE
+                    interpolator = AccelerateDecelerateInterpolator(); startDelay = delay
+                },
+                ObjectAnimator.ofFloat(v, "scaleX", 1f, 1.18f, 1f).apply {
+                    duration = 1100; repeatCount = ValueAnimator.INFINITE; startDelay = delay
+                },
+                ObjectAnimator.ofFloat(v, "scaleY", 1f, 1.18f, 1f).apply {
+                    duration = 1100; repeatCount = ValueAnimator.INFINITE; startDelay = delay
+                })
+            v.tag = anims
+            anims.forEach { it.start() }
+            v.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(view: View) {}
+                override fun onViewDetachedFromWindow(view: View) {
+                    anims.forEach { it.cancel() }
+                    if (view.tag === anims) view.tag = null
+                    view.removeOnAttachStateChangeListener(this)
+                }
+            })
         }
     }
 
@@ -121,20 +135,28 @@ object Ui {
             duration = 4000; repeatCount = ValueAnimator.INFINITE
             addUpdateListener { tv.setTextColor(it.animatedValue as Int) }
         }
-        anim.start()
-        ObjectAnimator.ofFloat(tv, "scaleX", 1f, 1.03f, 1f).apply {
-            duration = 2000; repeatCount = ValueAnimator.INFINITE; start()
-        }
-        ObjectAnimator.ofFloat(tv, "scaleY", 1f, 1.03f, 1f).apply {
-            duration = 2000; repeatCount = ValueAnimator.INFINITE; start()
-        }
+        val anims = listOf(anim,
+            ObjectAnimator.ofFloat(tv, "scaleX", 1f, 1.03f, 1f).apply {
+                duration = 2000; repeatCount = ValueAnimator.INFINITE
+            },
+            ObjectAnimator.ofFloat(tv, "scaleY", 1f, 1.03f, 1f).apply {
+                duration = 2000; repeatCount = ValueAnimator.INFINITE
+            })
+        anims.forEach { it.start() }
+        tv.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(view: View) {}
+            override fun onViewDetachedFromWindow(view: View) {
+                anims.forEach { it.cancel() }
+                view.removeOnAttachStateChangeListener(this)
+            }
+        })
     }
 }
 
 /** Sound-wave simulation visualizer: animated bars, lively while playing. */
 class WaveView(ctx: Context) : View(ctx) {
     var playing = false
-        set(v) { field = v; if (v) postInvalidateOnAnimation() }
+        set(v) { field = v; if (v) postInvalidateOnAnimation() else invalidate() }
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private var phase = 0f
     private val bars = 36
@@ -155,10 +177,14 @@ class WaveView(ctx: Context) : View(ctx) {
             val x = i * step + (step - bw) / 2
             canvas.drawRoundRect(x, (h - bh) / 2, x + bw, (h + bh) / 2, bw / 2, bw / 2, paint)
         }
-        if (playing) {
+        if (playing && isShown) {
             phase += 0.22f
             postInvalidateOnAnimation()
         }
+    }
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        if (visibility == VISIBLE && playing) postInvalidateOnAnimation()
     }
     private fun blend(c1: Int, c2: Int, t: Float): Int {
         fun ch(a: Int, b: Int) = (a + (b - a) * t).toInt()
@@ -178,7 +204,7 @@ class ParticlesView(ctx: Context) : View(ctx) {
         super.onSizeChanged(w, h, ow, oh)
         if (parts.isEmpty() && w > 0) {
             val cols = intArrayOf(Ui.CYAN, Ui.PINK, Ui.GOLD, Color.WHITE)
-            repeat(42) {
+            repeat(28) {
                 parts.add(P(Random.nextFloat() * w, Random.nextFloat() * h,
                     Random.nextFloat() * 4f + 1.5f, Random.nextFloat() * 1.4f + 0.4f,
                     cols[Random.nextInt(cols.size)], Random.nextFloat() * 6.28f))
@@ -195,6 +221,10 @@ class ParticlesView(ctx: Context) : View(ctx) {
             paint.color = p.color; paint.alpha = 130
             canvas.drawCircle(x, p.y, p.r, paint)
         }
-        postInvalidateOnAnimation()
+        if (isShown) postInvalidateOnAnimation()
+    }
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        if (visibility == VISIBLE) postInvalidateOnAnimation()
     }
 }
