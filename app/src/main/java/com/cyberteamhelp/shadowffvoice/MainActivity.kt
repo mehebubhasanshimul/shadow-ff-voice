@@ -16,6 +16,7 @@ import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
@@ -44,6 +45,27 @@ class MainActivity : Activity() {
     private lateinit var overlayBtn: android.widget.Button
     private lateinit var wave: WaveView
     private lateinit var presetDesc: TextView
+    private lateinit var liveInput: EditText
+    private lateinit var liveStatus: TextView
+    private lateinit var changerBtn: android.widget.Button
+    private lateinit var holdBtn: android.widget.Button
+    private var liveLang = "bn-BD"
+    private var pendingMicAction: String? = null
+    private val holdToTalk by lazy {
+        HoldToTalk(this,
+            onPartial = { t -> if (::liveStatus.isInitialized) liveStatus.text = "🎤 $t" },
+            onFinal = { t ->
+                if (::liveInput.isInitialized) {
+                    liveInput.setText(t); liveInput.setSelection(t.length)
+                }
+                if (::liveStatus.isInitialized) liveStatus.text = "✅ শুনেছি: $t"
+                if (prefs.getBoolean("liveAutoSpeak", true)) SoundEngine.speakText(this, t)
+            },
+            onError = { msg -> if (::liveStatus.isInitialized) liveStatus.text = "⚠️ $msg" })
+    }
+    private val changerListener: (Boolean) -> Unit = { running ->
+        if (::changerBtn.isInitialized) updateChangerUi(running)
+    }
 
     private val prefs by lazy { getSharedPreferences("cth", MODE_PRIVATE) }
     private fun favs(): MutableSet<String> =
@@ -66,14 +88,54 @@ class MainActivity : Activity() {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 10)
         }
         immersive()
+        liveLang = prefs.getString("liveLang", "bn-BD") ?: "bn-BD"
         setContentView(buildUi())
         SoundEngine.addListener(soundListener)
+        LiveVoiceChanger.addListener(changerListener)
         refresh()
     }
 
     override fun onDestroy() {
         SoundEngine.removeListener(soundListener)
+        LiveVoiceChanger.removeListener(changerListener)
+        try { holdToTalk.cancel() } catch (e: Exception) { }
+        if (!RunningState.overlayOn) LiveVoiceChanger.stop()
         super.onDestroy()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_MIC) {
+            val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+            if (granted) {
+                when (pendingMicAction) {
+                    "changer" -> startChanger()
+                    "hold" -> toast("মাইক অনুমতি পেয়েছি — এখন বাটন চেপে ধরে বলো")
+                }
+            } else toast("মাইক পারমিশন ছাড়া Live Voice চলবে না")
+            pendingMicAction = null
+        }
+    }
+
+    private fun ensureMic(action: String): Boolean {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) return true
+        pendingMicAction = action
+        requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC)
+        return false
+    }
+
+    private fun startChanger() {
+        SoundEngine.stop()
+        if (LiveVoiceChanger.start(this)) {
+            liveStatus.text = "🔴 LIVE — মাইক চালু, " + SoundEngine.preset.name + " ভয়েসে স্পিকারে বাজছে (হেডফোন ব্যবহার করো)"
+        } else liveStatus.text = "⚠️ মাইক খোলা যায়নি — পারমিশন/অন্য অ্যাপ মাইক ব্যবহার করছে কিনা দেখো"
+        updateChangerUi(LiveVoiceChanger.running)
+    }
+
+    private fun updateChangerUi(running: Boolean) {
+        changerBtn.text = if (running) "🔴 Live Changer বন্ধ করো" else "🎧 Live Voice Changer চালু করো"
+        if (!running && ::liveStatus.isInitialized && liveStatus.text.toString().startsWith("🔴"))
+            liveStatus.text = "Live Changer বন্ধ।"
     }
 
     override fun onResume() {
@@ -193,7 +255,7 @@ class MainActivity : Activity() {
             Ui.bounce(tv, i * 140L)
         }
         root.addView(emojiRow)
-        root.addView(Ui.label(this, "MEHEBUB HASAN SHIMUL · CYBER TEAM HELP · v2.0.0", 11f, Ui.MUTED).apply {
+        root.addView(Ui.label(this, "MEHEBUB HASAN SHIMUL · CYBER TEAM HELP · v2.1.0", 11f, Ui.MUTED).apply {
             gravity = Gravity.CENTER; setPadding(0, Ui.dp(this@MainActivity, 6), 0, 0)
         })
 
@@ -230,6 +292,116 @@ class MainActivity : Activity() {
             "কার্টুন/মেয়ে ভয়েসগুলো অরিজিনাল স্টাইল প্রিসেট (pitch/speed) — কোনো কপিরাইট চরিত্রের আসল ভয়েস/ক্লিপ নয়।",
             11f, Ui.MUTED).apply { setPadding(0, Ui.dp(this@MainActivity, 8), 0, 0) })
         root.addView(presetCard)
+
+        // Live Voice: type-to-speak, hold-to-talk, live changer
+        val liveCard = Ui.card(this)
+        liveCard.addView(Ui.label(this, "🔴 Live Voice — লাইভ কথা বলো", 17f, Ui.PINK, true))
+        liveCard.addView(Ui.label(this,
+            "নিজের কথা লিখে বা মাইকে বলে সিলেক্ট করা প্রিসেট ভয়েসে (মেয়ে/কার্টুন ইত্যাদি) সাথে সাথে শোনাও। হেডফোন ব্যবহার করো, নাহলে স্পিকার-মাইক ফিডব্যাক (ইকো) হতে পারে।",
+            12f, Ui.MUTED).apply { setPadding(0, Ui.dp(this@MainActivity, 6), 0, Ui.dp(this@MainActivity, 10)) })
+        liveInput = EditText(this).apply {
+            hint = "এখানে লেখো... যেমন: হ্যালো বন্ধু, কেমন আছো?"
+            setHintTextColor(Ui.MUTED); setTextColor(Color.WHITE); textSize = 15f
+            minLines = 2
+            background = Ui.bg(Color.argb(225, 16, 26, 54), Ui.dp(this@MainActivity, 16),
+                Color.parseColor("#2A3A6E"), 1)
+            setPadding(Ui.dp(this@MainActivity, 14), Ui.dp(this@MainActivity, 12),
+                Ui.dp(this@MainActivity, 14), Ui.dp(this@MainActivity, 12))
+        }
+        liveCard.addView(liveInput)
+        val speakRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; setPadding(0, Ui.dp(this@MainActivity, 10), 0, 0)
+        }
+        speakRow.addView(Ui.button(this, "🔊 বলো (Speak)", true).apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(0, 0, Ui.dp(this@MainActivity, 8), 0)
+            }
+            setOnClickListener {
+                Ui.pop(this); vibrate()
+                val t = liveInput.text.toString().trim()
+                if (t.isEmpty()) toast("আগে কিছু লেখো") else SoundEngine.speakText(this@MainActivity, t)
+            }
+        })
+        speakRow.addView(Ui.button(this, "মুছো").apply {
+            setOnClickListener { liveInput.setText("") }
+        })
+        liveCard.addView(speakRow)
+        // Language + auto-speak
+        val langRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, Ui.dp(this@MainActivity, 12), 0, 0)
+        }
+        lateinit var bnChip: TextView
+        lateinit var enChip: TextView
+        fun refreshLangChips() {
+            bnChip.background = if (liveLang == "bn-BD") Ui.accentGradient(Ui.dp(this@MainActivity, 20))
+                else Ui.bg(Ui.CARD, Ui.dp(this@MainActivity, 20), Color.parseColor("#2A3A6E"), 1)
+            enChip.background = if (liveLang == "en-US") Ui.accentGradient(Ui.dp(this@MainActivity, 20))
+                else Ui.bg(Ui.CARD, Ui.dp(this@MainActivity, 20), Color.parseColor("#2A3A6E"), 1)
+            bnChip.setTextColor(if (liveLang == "bn-BD") Color.WHITE else Ui.MUTED)
+            enChip.setTextColor(if (liveLang == "en-US") Color.WHITE else Ui.MUTED)
+        }
+        bnChip = Ui.chip(this, "🇧🇩 বাংলা", liveLang == "bn-BD").apply {
+            setOnClickListener { liveLang = "bn-BD"; prefs.edit().putString("liveLang", liveLang).apply(); refreshLangChips() }
+        }
+        enChip = Ui.chip(this, "🌍 English", liveLang == "en-US").apply {
+            setOnClickListener { liveLang = "en-US"; prefs.edit().putString("liveLang", liveLang).apply(); refreshLangChips() }
+        }
+        langRow.addView(bnChip); langRow.addView(enChip)
+        langRow.addView(Switch(this).apply {
+            text = "সাথে সাথে বলো"; setTextColor(Color.WHITE); textSize = 13f
+            isChecked = prefs.getBoolean("liveAutoSpeak", true)
+            setOnCheckedChangeListener { _, on -> prefs.edit().putBoolean("liveAutoSpeak", on).apply() }
+        })
+        liveCard.addView(langRow)
+        holdBtn = Ui.button(this, "🎤 চেপে ধরে বলো (Hold to Talk)", true).apply {
+            val lp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            lp.setMargins(0, Ui.dp(this@MainActivity, 12), 0, 0); layoutParams = lp
+            setOnTouchListener { v, ev ->
+                when (ev.action) {
+                    MotionEvent.ACTION_DOWN -> {
+                        if (ensureMic("hold")) {
+                            LiveVoiceChanger.stop()
+                            text = "🔴 শুনছি... ছেড়ে দিলে থামবে"
+                            liveStatus.text = "🎤 শুনছি... বলো"
+                            holdToTalk.start(liveLang)
+                        }
+                        true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        text = "🎤 চেপে ধরে বলো (Hold to Talk)"
+                        holdToTalk.stop()
+                        v.performClick()
+                        true
+                    }
+                    else -> false
+                }
+            }
+        }
+        liveCard.addView(holdBtn)
+        liveCard.addView(Ui.label(this,
+            "'সাথে সাথে বলো' বন্ধ রাখলে শোনা লেখা উপরে আসবে — এডিট করে নিজে Speak চাপতে পারবে।",
+            11f, Ui.MUTED).apply { setPadding(0, Ui.dp(this@MainActivity, 6), 0, 0) })
+        changerBtn = Ui.button(this, "🎧 Live Voice Changer চালু করো").apply {
+            val lp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            lp.setMargins(0, Ui.dp(this@MainActivity, 12), 0, 0); layoutParams = lp
+            setOnClickListener {
+                Ui.pop(this); vibrate()
+                if (LiveVoiceChanger.running) LiveVoiceChanger.stop()
+                else if (ensureMic("changer")) startChanger()
+            }
+        }
+        liveCard.addView(changerBtn)
+        liveStatus = Ui.label(this, "", 12f, Ui.GOLD).apply {
+            setPadding(0, Ui.dp(this@MainActivity, 10), 0, 0)
+        }
+        liveCard.addView(liveStatus)
+        liveCard.addView(Ui.label(this,
+            "⚠️ সৎ তথ্য: নন-রুট ফোনে লাইভ বদলানো ভয়েস কল/গেমের মাইক লাইনে সরাসরি ঢোকানো যায় না — স্পিকারে বাজবে, কাছের মাইক ধরতে পারে। হেডফোন ছাড়া ফিডব্যাক হতে পারে। কোনো রেকর্ডিং সেভ বা আপলোড হয় না।",
+            11f, Ui.MUTED).apply { setPadding(0, Ui.dp(this@MainActivity, 8), 0, 0) })
+        root.addView(liveCard)
 
         // Search
         val search = EditText(this).apply {
@@ -400,7 +572,7 @@ class MainActivity : Activity() {
             clipToOutline = true
         })
         devRow.addView(Ui.label(this,
-            "ডেভেলপার: MEHEBUB HASAN SHIMUL\nCYBER TEAM HELP · Shadow FF Voice v2.0.0",
+            "ডেভেলপার: MEHEBUB HASAN SHIMUL\nCYBER TEAM HELP · Shadow FF Voice v2.1.0",
             12f, Ui.MUTED).apply { setPadding(Ui.dp(this@MainActivity, 12), 0, 0, 0) })
         infoCard.addView(devRow)
         root.addView(infoCard)
@@ -462,7 +634,7 @@ class MainActivity : Activity() {
         Presets.all.forEach { p ->
             presetRow.addView(Ui.chip(this, p.emoji + " " + p.name, SoundEngine.presetId == p.id).apply {
                 setOnClickListener {
-                    SoundEngine.presetId = p.id; saveSettings(); vibrate(); refresh()
+                    SoundEngine.presetId = p.id; saveSettings(); vibrate(); LiveVoiceChanger.refreshPitch(); refresh()
                     // preview in selected style
                     SoundEngine.play(this@MainActivity,
                         Clip("preview", p.name, "কার্টুন", "হ্যালো! আমি " + p.name + " স্টাইল ভয়েস!", "bn"))
@@ -613,7 +785,8 @@ class MainActivity : Activity() {
                 "৪) মেয়ে ভয়েস/কার্টুন প্রিসেট বেছে ফ্রেজ বাজাও — এগুলো অরিজিনাল স্টাইল, আসল চরিত্রের ভয়েস নয়।\n" +
                 "৫) সার্চ, পছন্দ (লং-প্রেস) আর সাম্প্রতিক দিয়ে দ্রুত খুঁজো।\n" +
                 "৬) নিজের mp3/wav/ogg ক্লিপ যোগ করে .sfvoice প্যাক বানিয়ে শেয়ার করো।\n" +
-                "৭) বন্ধ করতে নোটিফিকেশনের Stop বা অ্যাপের বাটন ব্যবহার করো।\n\n" +
+                "৭) Live Voice: লিখে Speak, চেপে ধরে মাইকে বলা, আর Live Changer-এ নিজের গলা বদলে লাইভ শোনা যায় (হেডফোন ব্যবহার করো)।\n" +
+                "৮) বন্ধ করতে নোটিফিকেশনের Stop বা অ্যাপের বাটন ব্যবহার করো।\n\n" +
                 "মনে রেখো: সাউন্ড স্পিকার দিয়ে বাজে। নন-রুট ফোনে কল/গেমের মাইক লাইনে সরাসরি অডিও পাঠানো যায় না — কাছের মাইক ধরলে শোনা যাবে, ফলাফল ডিভাইসভেদে বদলায়।"
             )
             .setPositiveButton("বুঝেছি", null).show()
@@ -658,5 +831,6 @@ class MainActivity : Activity() {
         private const val REQ_AUDIO = 101
         private const val REQ_EXPORT = 102
         private const val REQ_IMPORT = 103
+        private const val REQ_MIC = 104
     }
 }

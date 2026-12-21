@@ -1,0 +1,272 @@
+package com.cyberteamhelp.shadowffvoice
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.AudioTrack
+import android.media.MediaRecorder
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sqrt
+
+/**
+ * Live voice changer monitor: microphone -> granular pitch-shift -> speaker.
+ * Nothing is recorded to disk or uploaded; audio exists only in a small
+ * in-memory ring buffer while running. Non-root Android cannot inject this
+ * into another app's / call's microphone uplink — it plays through the
+ * speaker, so headphones are strongly recommended to avoid feedback.
+ */
+object LiveVoiceChanger {
+    @Volatile var running = false
+        private set
+    @Volatile var level = 0f
+        private set
+    @Volatile var pitchFactor = 1.65f
+
+    private var thread: Thread? = null
+    private val main = Handler(Looper.getMainLooper())
+    private val listeners = mutableListOf<(Boolean) -> Unit>()
+
+    fun addListener(l: (Boolean) -> Unit) { if (l !in listeners) listeners.add(l) }
+    fun removeListener(l: (Boolean) -> Unit) { listeners.remove(l) }
+    private fun notifyState() {
+        val r = running
+        main.post { listeners.toList().forEach { try { it(r) } catch (e: Exception) { } } }
+    }
+
+    /** Returns false if the mic could not be opened (permission / busy). */
+    @SuppressLint("MissingPermission")
+    fun start(ctx: Context): Boolean {
+        if (running) return true
+        pitchFactor = (SoundEngine.preset.pitch * SoundEngine.pitch).coerceIn(0.4f, 2.4f)
+        val sampleRate = 44100
+        val minIn = AudioRecord.getMinBufferSize(
+            sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        val minOut = AudioTrack.getMinBufferSize(
+            sampleRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        if (minIn <= 0 || minOut <= 0) return false
+        val record = try {
+            AudioRecord(
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION, sampleRate,
+                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
+                maxOf(minIn * 2, sampleRate / 2)
+            )
+        } catch (e: Exception) { return false }
+        if (record.state != AudioRecord.STATE_INITIALIZED) {
+            try { record.release() } catch (e: Exception) { }
+            return false
+        }
+        val track = try {
+            AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setSampleRate(sampleRate)
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build()
+                )
+                .setBufferSizeInBytes(maxOf(minOut * 2, sampleRate / 2))
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+        } catch (e: Exception) {
+            try { record.release() } catch (ex: Exception) { }
+            return false
+        }
+        running = true
+        notifyState()
+        thread = Thread {
+            try {
+                runLoop(record, track, sampleRate)
+            } catch (e: Exception) {
+            } finally {
+                try { record.stop() } catch (e: Exception) { }
+                try { record.release() } catch (e: Exception) { }
+                try { track.stop() } catch (e: Exception) { }
+                try { track.release() } catch (e: Exception) { }
+                level = 0f
+                if (running) { running = false; notifyState() }
+            }
+        }.apply { isDaemon = true; name = "live-voice-changer"; start() }
+        return true
+    }
+
+    fun stop() {
+        if (!running) return
+        running = false
+        notifyState()
+        // Thread exits on its next read/write cycle and releases devices.
+    }
+
+    fun refreshPitch() {
+        pitchFactor = (SoundEngine.preset.pitch * SoundEngine.pitch).coerceIn(0.4f, 2.4f)
+    }
+
+    /**
+     * Granular pitch shift: Hann-windowed grains (1024 samples) resampled by
+     * the pitch factor, overlap-added every 256 samples. Read position
+     * advances at real-time rate, so duration/latency stay constant.
+     */
+    private fun runLoop(record: AudioRecord, track: AudioTrack, sampleRate: Int) {
+        val ringSize = 32768
+        val ring = FloatArray(ringSize)
+        var writePos = 0L
+        val grain = 1024
+        val hop = 256
+        val lag = 6144L // ~140 ms behind the mic
+        var readPos = -lag
+        val window = FloatArray(grain) { i ->
+            (0.5 - 0.5 * cos(2.0 * PI * i / (grain - 1))).toFloat()
+        }
+        val ola = FloatArray(grain)
+        val inBuf = ShortArray(hop * 2)
+        val outBuf = ShortArray(hop)
+        record.startRecording()
+        track.play()
+        while (running) {
+            val n = record.read(inBuf, 0, inBuf.size)
+            if (n <= 0) {
+                if (n == AudioRecord.ERROR_INVALID_OPERATION || n == AudioRecord.ERROR_BAD_VALUE) break
+                continue
+            }
+            var sumSq = 0.0
+            for (i in 0 until n) {
+                val s = inBuf[i] / 32768f
+                ring[((writePos + i) % ringSize).toInt()] = s
+                sumSq += (s * s).toDouble()
+            }
+            writePos += n
+            level = sqrt(sumSq / n).toFloat().coerceIn(0f, 1f)
+            // Keep the read head a fixed lag behind the write head.
+            val target = writePos - lag
+            if (abs(readPos - target) > sampleRate / 2) readPos = target
+            // Emit grains while enough input is buffered ahead of readPos.
+            while (running && readPos + (grain * 2.5f).toLong() < writePos) {
+                val pitch = pitchFactor
+                for (i in 0 until grain) {
+                    val src = readPos + (i * pitch).toLong()
+                    val frac = (i * pitch) - (i * pitch).toLong()
+                    val a = ring[((src % ringSize + ringSize) % ringSize).toInt()]
+                    val b = ring[(((src + 1) % ringSize + ringSize) % ringSize).toInt()]
+                    ola[i] += (a + (b - a) * frac) * window[i]
+                }
+                val gain = SoundEngine.volume * 1.15f
+                for (i in 0 until hop) {
+                    // 4 overlapping Hann grains sum to ~2.0; scale down + soft clip.
+                    var v = ola[i] * 0.5f * gain
+                    v = v / (1f + abs(v) * 0.35f)
+                    outBuf[i] = (v.coerceIn(-1f, 1f) * 32767f).toInt().toShort()
+                }
+                System.arraycopy(ola, hop, ola, 0, grain - hop)
+                ola.fill(0f, grain - hop, grain)
+                readPos += hop
+                var written = 0
+                while (running && written < hop) {
+                    val w = track.write(outBuf, written, hop - written)
+                    if (w <= 0) break
+                    written += w
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Hold-to-talk speech recognition (Bengali / English). Recognized text is
+ * handed back to the UI, which shows it and speaks it in the selected
+ * preset. Uses the device recognition service; no audio is saved by us.
+ */
+class HoldToTalk(
+    private val ctx: Context,
+    private val onPartial: (String) -> Unit,
+    private val onFinal: (String) -> Unit,
+    private val onError: (String) -> Unit
+) {
+    private var recognizer: SpeechRecognizer? = null
+    @Volatile var listening = false
+        private set
+
+    fun isAvailable(): Boolean = SpeechRecognizer.isRecognitionAvailable(ctx)
+
+    fun start(langTag: String) {
+        if (listening) return
+        if (!isAvailable()) { onError("এই ফোনে স্পিচ রিকগনিশন সার্ভিস নেই"); return }
+        try {
+            destroyRecognizer()
+            val sr = SpeechRecognizer.createSpeechRecognizer(ctx)
+            recognizer = sr
+            sr.setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) { onPartial("শুনছি... বলো 🎤") }
+                override fun onBeginningOfSpeech() {}
+                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onBufferReceived(buffer: ByteArray?) {}
+                override fun onEndOfSpeech() {}
+                override fun onError(error: Int) {
+                    listening = false
+                    val msg = when (error) {
+                        SpeechRecognizer.ERROR_NO_MATCH -> "কথা বুঝতে পারিনি, আবার চেষ্টা করো"
+                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "কোনো কথা শোনা যায়নি"
+                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "মাইক পারমিশন লাগবে"
+                        SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
+                            "নেটওয়ার্ক লাগবে (অনলাইন রিকগনিশন)"
+                        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "রিকগনাইজার ব্যস্ত, একটু পরে চেষ্টা করো"
+                        else -> "রিকগনিশন এরর ($error)"
+                    }
+                    onError(msg)
+                }
+                override fun onResults(results: Bundle?) {
+                    listening = false
+                    val list = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    val text = list?.firstOrNull()?.trim().orEmpty()
+                    if (text.isNotEmpty()) onFinal(text) else onError("কথা বুঝতে পারিনি, আবার চেষ্টা করো")
+                }
+                override fun onPartialResults(partial: Bundle?) {
+                    val list = partial?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    val text = list?.firstOrNull()?.trim().orEmpty()
+                    if (text.isNotEmpty()) onPartial(text)
+                }
+                override fun onEvent(eventType: Int, params: Bundle?) {}
+            })
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, langTag)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, langTag)
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+            }
+            listening = true
+            sr.startListening(intent)
+        } catch (e: Exception) {
+            listening = false
+            onError("রিকগনিশন চালু হয়নি: ${e.message ?: "অজানা এরর"}")
+        }
+    }
+
+    fun stop() {
+        try { recognizer?.stopListening() } catch (e: Exception) { }
+    }
+
+    fun cancel() {
+        listening = false
+        try { recognizer?.cancel() } catch (e: Exception) { }
+        destroyRecognizer()
+    }
+
+    private fun destroyRecognizer() {
+        try { recognizer?.destroy() } catch (e: Exception) { }
+        recognizer = null
+    }
+}

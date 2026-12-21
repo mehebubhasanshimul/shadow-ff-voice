@@ -14,15 +14,19 @@ import android.os.IBinder
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.view.Gravity
+import android.Manifest
+import android.content.pm.PackageManager
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
+import android.widget.EditText
 import android.widget.GridView
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import kotlin.math.abs
 
 class OverlayService : Service() {
@@ -31,6 +35,7 @@ class OverlayService : Service() {
     private var panel: LinearLayout? = null
     private var category = "সব"
     private var wave: WaveView? = null
+    private var holdToTalk: HoldToTalk? = null
 
     private val soundListener: (Boolean, String) -> Unit = { playing, _ ->
         wave?.playing = playing
@@ -46,8 +51,19 @@ class OverlayService : Service() {
         Ui.themeId = getSharedPreferences("cth", MODE_PRIVATE).getString("theme", "neon") ?: "neon"
         SoundEngine.addListener(soundListener)
         RunningState.overlayOn = true
-        startForeground(NOTIF_ID, buildNotification())
+        startForegroundWithType()
         showBubble()
+    }
+
+    private fun startForegroundWithType() {
+        val notif = buildNotification()
+        if (Build.VERSION.SDK_INT >= 29) {
+            var type = android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+                type = type or android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            try { startForeground(NOTIF_ID, notif, type); return } catch (e: Exception) { }
+        }
+        startForeground(NOTIF_ID, notif)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -59,6 +75,9 @@ class OverlayService : Service() {
         RunningState.overlayOn = false
         SoundEngine.removeListener(soundListener)
         SoundEngine.stop()
+        LiveVoiceChanger.stop()
+        try { holdToTalk?.cancel() } catch (e: Exception) { }
+        holdToTalk = null
         bubble?.let { try { wm.removeView(it) } catch (e: Exception) { } }
         panel?.let { try { wm.removeView(it) } catch (e: Exception) { } }
         bubble = null; panel = null; wave = null
@@ -96,6 +115,7 @@ class OverlayService : Service() {
         if (!focusable) flags = flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
         return WindowManager.LayoutParams(w, h, type, flags, PixelFormat.TRANSLUCENT).apply {
             gravity = Gravity.TOP or Gravity.START
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
         }
     }
 
@@ -174,6 +194,8 @@ class OverlayService : Service() {
     }
 
     private fun hidePanel() {
+        LiveVoiceChanger.stop()
+        try { holdToTalk?.cancel() } catch (e: Exception) { }
         panel?.let { try { wm.removeView(it) } catch (e: Exception) { } }
         panel = null; wave = null
     }
@@ -250,7 +272,7 @@ class OverlayService : Service() {
                         SoundEngine.presetId = p.id
                         getSharedPreferences("cth", MODE_PRIVATE).edit()
                             .putString("preset", p.id).putString("effect", p.id).apply()
-                        vibrate(); refresh()
+                        vibrate(); LiveVoiceChanger.refreshPitch(); refresh()
                     }
                 })
             }
@@ -280,6 +302,108 @@ class OverlayService : Service() {
             }
         }
         refresh()
+
+        // Live Voice quick access
+        val liveBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = Ui.bg(Color.argb(200, 30, 12, 40), Ui.dp(this@OverlayService, 16), Ui.PINK, 1)
+            setPadding(Ui.dp(this@OverlayService, 10), Ui.dp(this@OverlayService, 8),
+                Ui.dp(this@OverlayService, 10), Ui.dp(this@OverlayService, 8))
+            val lp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            lp.setMargins(0, Ui.dp(this@OverlayService, 10), 0, 0); layoutParams = lp
+            visibility = View.GONE
+        }
+        val liveStatus = Ui.label(this, "", 11f, Ui.GOLD)
+        val liveInput = EditText(this).apply {
+            hint = "লাইভ লেখো... তারপর Speak"
+            setHintTextColor(Ui.MUTED); setTextColor(Color.WHITE); textSize = 14f
+            background = Ui.bg(Color.argb(225, 16, 26, 54), Ui.dp(this@OverlayService, 12),
+                Color.parseColor("#2A3A6E"), 1)
+            setPadding(Ui.dp(this@OverlayService, 12), Ui.dp(this@OverlayService, 8),
+                Ui.dp(this@OverlayService, 12), Ui.dp(this@OverlayService, 8))
+        }
+        liveBox.addView(liveInput)
+        val liveRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; setPadding(0, Ui.dp(this@OverlayService, 8), 0, 0)
+        }
+        liveRow.addView(Ui.chip(this, "🔊 Speak", true).apply {
+            setOnClickListener {
+                val t = liveInput.text.toString().trim()
+                if (t.isEmpty()) Toast.makeText(this@OverlayService, "আগে লেখো", Toast.LENGTH_SHORT).show()
+                else SoundEngine.speakText(this@OverlayService, t)
+            }
+        })
+        val holdChip = Ui.chip(this, "🎤 চেপে ধরো", false)
+        holdChip.setOnTouchListener { v, ev ->
+            when (ev.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                        liveStatus.text = "⚠️ আগে অ্যাপ খুলে Live Voice-এ মাইক পারমিশন দাও"
+                    } else {
+                        LiveVoiceChanger.stop()
+                        if (holdToTalk == null) {
+                            holdToTalk = HoldToTalk(this@OverlayService,
+                                onPartial = { t -> liveStatus.text = "🎤 $t" },
+                                onFinal = { t ->
+                                    liveInput.setText(t); liveInput.setSelection(t.length)
+                                    liveStatus.text = "✅ $t"
+                                    SoundEngine.speakText(this@OverlayService, t)
+                                },
+                                onError = { msg -> liveStatus.text = "⚠️ $msg" })
+                        }
+                        val lang = getSharedPreferences("cth", MODE_PRIVATE)
+                            .getString("liveLang", "bn-BD") ?: "bn-BD"
+                        holdChip.text = "🔴 শুনছি..."
+                        holdToTalk?.start(lang)
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    holdChip.text = "🎤 চেপে ধরো"
+                    holdToTalk?.stop()
+                    v.performClick()
+                    true
+                }
+                else -> false
+            }
+        }
+        liveRow.addView(holdChip)
+        val changerChip = Ui.chip(this, "🎧 Changer", false)
+        changerChip.setOnClickListener {
+            if (LiveVoiceChanger.running) {
+                LiveVoiceChanger.stop()
+                changerChip.text = "🎧 Changer"
+                liveStatus.text = "Live Changer বন্ধ।"
+            } else if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                liveStatus.text = "⚠️ আগে অ্যাপ খুলে Live Voice-এ মাইক পারমিশন দাও"
+            } else {
+                SoundEngine.stop()
+                startForegroundWithType()
+                if (LiveVoiceChanger.start(this@OverlayService)) {
+                    changerChip.text = "🔴 Changer বন্ধ"
+                    liveStatus.text = "🔴 LIVE — " + SoundEngine.preset.name + " ভয়েসে বাজছে (হেডফোন!)"
+                    wave?.playing = true
+                } else liveStatus.text = "⚠️ মাইক খোলা যায়নি"
+            }
+        }
+        liveRow.addView(changerChip)
+        liveBox.addView(liveRow)
+        liveStatus.setPadding(0, Ui.dp(this@OverlayService, 6), 0, 0)
+        liveBox.addView(liveStatus)
+        val liveToggle = Ui.chip(this, "🔴 Live Voice খোলো", false).apply {
+            val lp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            lp.setMargins(0, Ui.dp(this@OverlayService, 10), 0, 0); layoutParams = lp
+            setOnClickListener {
+                val open = liveBox.visibility != View.VISIBLE
+                liveBox.visibility = if (open) View.VISIBLE else View.GONE
+                text = if (open) "🔴 Live Voice বন্ধ করো" else "🔴 Live Voice খোলো"
+                if (!open) { LiveVoiceChanger.stop(); changerChip.text = "🎧 Changer" }
+            }
+        }
+        root.addView(liveToggle)
+        root.addView(liveBox)
         root.addView(grid, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         root.addView(Ui.label(this,

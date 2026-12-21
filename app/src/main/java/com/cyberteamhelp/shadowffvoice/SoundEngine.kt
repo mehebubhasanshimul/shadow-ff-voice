@@ -97,8 +97,24 @@ object SoundEngine {
                 setPlaying(true)
             } catch (e: Exception) { player = null; setPlaying(false) }
         } else {
+            speakTextInternal(clip.text, clip.lang, clip.id)
+        }
+    }
+
+    /** Speak arbitrary (typed / recognized) text in the selected preset. */
+    fun speakText(ctx: Context, text: String) {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return
+        init(ctx)
+        stopInternal()
+        lastPlayed = trimmed.take(48)
+        val lang = if (trimmed.any { it in '\u0980'..'\u09FF' }) "bn" else "en"
+        speakTextInternal(trimmed, lang, "live_" + System.currentTimeMillis())
+    }
+
+    private fun speakTextInternal(text: String, lang: String, utteranceId: String) {
             val t = tts ?: return
-            val locale = if (clip.lang == "en") Locale.US else Locale("bn", "BD")
+            val locale = if (lang == "en") Locale.US else Locale("bn", "BD")
             val r = t.setLanguage(locale)
             if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) t.setLanguage(Locale.US)
             // Girl/cartoon presets: prefer a female voice if the engine exposes one
@@ -118,8 +134,7 @@ object SoundEngine {
             t.setSpeechRate((preset.rate * rate).coerceIn(0.4f, 2.0f))
             val params = Bundle().apply { putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, volume) }
             setPlaying(true)
-            t.speak(clip.text, TextToSpeech.QUEUE_FLUSH, params, clip.id)
-        }
+            t.speak(text, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
     }
 
     private fun stopInternal() {
