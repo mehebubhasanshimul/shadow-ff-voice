@@ -13,6 +13,7 @@ import android.os.Bundle
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.provider.Settings
+import android.speech.tts.TextToSpeech
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.Gravity
@@ -49,6 +50,8 @@ class MainActivity : Activity() {
     private lateinit var liveStatus: TextView
     private lateinit var changerBtn: android.widget.Button
     private lateinit var gameMicBtn: android.widget.Button
+    private lateinit var callMicBtn: android.widget.Button
+    private lateinit var voiceInfoLabel: TextView
     private lateinit var holdBtn: android.widget.Button
     private var liveLang = "bn-BD"
     private var pendingMicAction: String? = null
@@ -105,14 +108,16 @@ class MainActivity : Activity() {
         setContentView(buildUi())
         SoundEngine.addListener(soundListener)
         LiveVoiceChanger.addListener(changerListener)
+        LiveVoiceChanger.gain = prefs.getFloat("liveGain", 1.35f)
         refresh()
         maybeShowOnboarding()
+        UpdateChecker.checkOnOpen(this)
     }
 
     /** First-run 3-step onboarding so testers understand it in seconds. */
     private fun maybeShowOnboarding() {
-        if (prefs.getBoolean("onboarded_v23", false)) return
-        prefs.edit().putBoolean("onboarded_v23", true).apply()
+        if (prefs.getBoolean("onboarded_v26", false)) return
+        prefs.edit().putBoolean("onboarded_v26", true).apply()
         AlertDialog.Builder(this)
             .setTitle("👋 Shadow FF Voice-এ স্বাগতম!")
             .setMessage(
@@ -145,6 +150,7 @@ class MainActivity : Activity() {
                 when (pendingMicAction) {
                     "changer" -> startChanger(false)
                     "gamemic" -> startChanger(true)
+                    "callmic" -> startChanger(true, true)
                     "hold" -> toast("মাইক অনুমতি পেয়েছি — এখন বাটন চেপে ধরে বলো")
                 }
             } else toast("মাইক পারমিশন ছাড়া Live Voice চলবে না")
@@ -159,10 +165,13 @@ class MainActivity : Activity() {
         return false
     }
 
-    private fun startChanger(gameMic: Boolean) {
+    private fun startChanger(gameMic: Boolean, callMic: Boolean = false) {
         SoundEngine.stop()
-        if (LiveVoiceChanger.start(this, gameMic)) {
-            liveStatus.text = if (gameMic)
+        if (LiveVoiceChanger.start(this, gameMic, callMic)) {
+            liveStatus.text = if (callMic)
+                "📞 CALL MIC LIVE — Messenger/WhatsApp/imo কলে স্পিকারফোন ON রাখো, হেডফোন খুলে ফেলো, " +
+                SoundEngine.preset.name + " মহিলা কণ্ঠ স্পিকার দিয়ে বাজবে, ফোনের মাইক সেটাই ধরে অপর পাশে শোনাবে। শান্ত জায়গায় থাকো!"
+            else if (gameMic)
                 "🎮 GAME MIC LIVE — গেমে মাইক ON রাখো, স্বাভাবিকভাবে কথা বলো। " + SoundEngine.preset.name +
                 " ভয়েস স্পিকার দিয়ে জোরে বাজবে, গেমের মাইক সেটাই ধরবে। হেডফোন নয়, স্পিকার খোলা রাখো!"
             else "🔴 LIVE — মাইক চালু, " + SoundEngine.preset.name + " ভয়েসে স্পিকারে বাজছে (হেডফোন ব্যবহার করো)"
@@ -173,7 +182,9 @@ class MainActivity : Activity() {
     private fun updateChangerUi(running: Boolean) {
         changerBtn.text = if (running && !LiveVoiceChanger.gameMicMode) "🔴 Live Changer বন্ধ করো" else "🎧 Live Voice Changer চালু করো"
         if (::gameMicBtn.isInitialized)
-            gameMicBtn.text = if (running && LiveVoiceChanger.gameMicMode) "🔴 Game Mic Mode বন্ধ করো" else "🎮 Game Mic Mode চালু করো"
+            gameMicBtn.text = if (running && LiveVoiceChanger.gameMicMode && !LiveVoiceChanger.callMicMode) "🔴 Game Mic Mode বন্ধ করো" else "🎮 Game Mic Mode চালু করো"
+        if (::callMicBtn.isInitialized)
+            callMicBtn.text = if (running && LiveVoiceChanger.callMicMode) "🔴 Call Mic বন্ধ করো" else "📞 Call Mic (Messenger/WhatsApp) চালু করো"
         if (!running && ::liveStatus.isInitialized && liveStatus.text.toString().startsWith("🔴"))
             liveStatus.text = "Live Changer বন্ধ।"
     }
@@ -301,7 +312,7 @@ class MainActivity : Activity() {
             Ui.bounce(tv, i * 140L)
         }
         root.addView(emojiRow)
-        root.addView(Ui.label(this, "MEHEBUB HASAN SHIMUL · CYBER TEAM HELP · v2.5.0", 11f, Ui.MUTED).apply {
+        root.addView(Ui.label(this, "MEHEBUB HASAN SHIMUL · CYBER TEAM HELP · v2.6.0", 11f, Ui.MUTED).apply {
             gravity = Gravity.CENTER; setPadding(0, Ui.dp(this@MainActivity, 6), 0, 0)
         })
 
@@ -338,6 +349,16 @@ class MainActivity : Activity() {
                 else if (ensureMic("gamemic")) { LiveVoiceChanger.stop(); startChanger(true) }
             }
         })
+        quickRow.addView(Ui.button(this, "📞 Call Mic", true).apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(0, 0, Ui.dp(this@MainActivity, 8), 0)
+            }
+            setOnClickListener {
+                Ui.pop(this); vibrate(); switchTab(2)
+                if (LiveVoiceChanger.running && LiveVoiceChanger.callMicMode) LiveVoiceChanger.stop()
+                else if (ensureMic("callmic")) { LiveVoiceChanger.stop(); startChanger(true, true) }
+            }
+        })
         quickRow.addView(Ui.button(this, "🔴 Live Voice").apply {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener { Ui.pop(this); vibrate(); switchTab(2) }
@@ -353,7 +374,7 @@ class MainActivity : Activity() {
                     SoundEngine.presetId = pr.id; saveSettings(); vibrate()
                     LiveVoiceChanger.refreshPitch(); refresh()
                     SoundEngine.play(this@MainActivity,
-                        Clip("preview", pr.name, "কার্টুন", "হ্যালো! আমি " + pr.name + " স্টাইল ভয়েস!", "bn"))
+                        Clip("preview", pr.name, "কার্টুন", if (pr.female) "আসসালামু আলাইকুম। কেমন আছো তুমি? আমি " + pr.name + " কণ্ঠে কথা বলছি।" else "হ্যালো! আমি " + pr.name + " স্টাইল ভয়েস!", "bn"))
                 }
             })
         }
@@ -518,6 +539,54 @@ class MainActivity : Activity() {
             }
         }
         liveCard.addView(gameMicBtn)
+        callMicBtn = Ui.button(this, "📞 Call Mic (Messenger/WhatsApp) চালু করো", true).apply {
+            val lp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            lp.setMargins(0, Ui.dp(this@MainActivity, 10), 0, 0); layoutParams = lp
+            setOnClickListener {
+                Ui.pop(this); vibrate()
+                if (LiveVoiceChanger.running && LiveVoiceChanger.callMicMode) LiveVoiceChanger.stop()
+                else if (ensureMic("callmic")) { LiveVoiceChanger.stop(); startChanger(true, true) }
+            }
+        }
+        liveCard.addView(callMicBtn)
+        liveCard.addView(Ui.label(this,
+            "📞 Messenger/WhatsApp/imo কল গাইড: ১) Human Girl প্রিসেট বেছে নাও ২) ওভারলে বাবল চালু করো ৩) কল দিয়ে স্পিকারফোন (লাউডস্পিকার) ON করো, হেডফোন খুলে ফেলো ৪) বাবল থেকে এক ট্যাপে 📞 Live Mic চালু করে স্বাভাবিকভাবে কথা বলো — মহিলা কণ্ঠ স্পিকার দিয়ে বাজবে, ফোনের মাইক ধরে অপর পাশে যাবে। শান্ত জায়গায়, ফোন মুখের কাছে রাখো। সৎ তথ্য: নন-রুটে কলের মাইক লাইনে সরাসরি অডিও ঢোকানো যায় না — এটা স্পিকার→মাইক পিকআপ, ১০০% গ্যারান্টি নেই, নিজের আসল গলাও কিছুটা যেতে পারে।",
+            11f, Ui.MUTED).apply { setPadding(0, Ui.dp(this@MainActivity, 8), 0, 0) })
+        liveCard.addView(sliderRow("Live Gain",
+            ((LiveVoiceChanger.gain - 0.5f) * 50).toInt().coerceIn(0, 100)) { p ->
+            LiveVoiceChanger.gain = 0.5f + p / 50f
+            prefs.edit().putFloat("liveGain", LiveVoiceChanger.gain).apply()
+        })
+        // Female voice test + selected voice info + voice-data download
+        val voiceTestRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; setPadding(0, Ui.dp(this@MainActivity, 10), 0, 0)
+        }
+        voiceTestRow.addView(Ui.button(this, "👩 মহিলা কণ্ঠ টেস্ট", true).apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(0, 0, Ui.dp(this@MainActivity, 8), 0)
+            }
+            setOnClickListener {
+                Ui.pop(this); vibrate()
+                SoundEngine.previewFemaleVoice(this@MainActivity)
+                voiceInfoLabel.text = voiceInfoText()
+            }
+        })
+        voiceTestRow.addView(Ui.button(this, "ভয়েস ডেটা ডাউনলোড").apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener {
+                try { startActivity(Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA)) }
+                catch (e: Exception) {
+                    try { startActivity(Intent("com.android.settings.TTS_SETTINGS")) }
+                    catch (ex: Exception) { toast("TTS সেটিংস খোলা যায়নি") }
+                }
+            }
+        })
+        liveCard.addView(voiceTestRow)
+        voiceInfoLabel = Ui.label(this, voiceInfoText(), 11f, Ui.GOLD).apply {
+            setPadding(0, Ui.dp(this@MainActivity, 8), 0, 0)
+        }
+        liveCard.addView(voiceInfoLabel)
         liveCard.addView(Ui.label(this,
             "🎮 Game Mic Mode গাইড: ১) প্রিসেট বেছে নাও (মেয়ে/কার্টুন) ২) ওভারলে বাবল চালু করে গেম খোলো ৩) গেমের ভয়েস চ্যাটে মাইক ON রাখো ৪) বাবল → Live Voice → 🎮 Game Mic চালু করে স্বাভাবিকভাবে কথা বলো — বদলানো ভয়েস স্পিকার দিয়ে জোরে বাজবে আর গেমের মাইক সেটাই ধরে টিমকে শোনাবে। Phrase Mode: গেম মাইক ON রেখে 🎤 চেপে ধরে বললেও প্রিসেট ভয়েসে ফিরে বাজবে। সৎ তথ্য: নন-রুটে গেমের মাইক লাইনে সরাসরি অডিও ঢোকানো যায় না (ভার্চুয়াল মাইক লাগে, root/system ছাড়া হয় না) — এটা স্পিকার→গেম মাইক পিকআপ, তাই স্পিকার খোলা ও ফোন কাছে রাখো, নিজের আসল গলাও কিছুটা যেতে পারে।",
             11f, Ui.MUTED).apply { setPadding(0, Ui.dp(this@MainActivity, 8), 0, 0) })
@@ -741,6 +810,18 @@ class MainActivity : Activity() {
         setPackCard.addView(setPackRow)
         settingsRoot.addView(setPackCard)
 
+        // In-app update check
+        val updateCard = Ui.card(this)
+        updateCard.addView(Ui.label(this, "🆕 অ্যাপ আপডেট", 17f, Ui.CYAN, true))
+        updateCard.addView(Ui.label(this,
+            "বর্তমান ভার্শন: v" + UpdateChecker.CURRENT_VERSION +
+            "\nঅ্যাপ খুললেই নতুন ভার্শন থাকলে পপআপ আসবে — ডাউনলোড বাটনে APK নামবে।",
+            13f, Ui.MUTED).apply { setPadding(0, Ui.dp(this@MainActivity, 6), 0, Ui.dp(this@MainActivity, 10)) })
+        updateCard.addView(Ui.button(this, "🔄 আপডেট চেক করো", true).apply {
+            setOnClickListener { Ui.pop(this); vibrate(); UpdateChecker.checkManual(this@MainActivity) }
+        })
+        settingsRoot.addView(updateCard)
+
         // Guide / battery / root / developer
         val infoCard = Ui.card(this)
         infoCard.addView(Ui.label(this, "📖 গাইড ও তথ্য", 17f, Ui.CYAN, true))
@@ -778,7 +859,7 @@ class MainActivity : Activity() {
             clipToOutline = true
         })
         devRow.addView(Ui.label(this,
-            "ডেভেলপার: MEHEBUB HASAN SHIMUL\nCYBER TEAM HELP · Shadow FF Voice v2.5.0",
+            "ডেভেলপার: MEHEBUB HASAN SHIMUL\nCYBER TEAM HELP · Shadow FF Voice v2.6.0",
             12f, Ui.MUTED).apply { setPadding(Ui.dp(this@MainActivity, 12), 0, 0, 0) })
         infoCard.addView(devRow)
         settingsRoot.addView(infoCard)
@@ -825,6 +906,13 @@ class MainActivity : Activity() {
         switchTab(currentTab)
         return frame
     }
+
+    private fun voiceInfoText(): String =
+        "🎙️ সিলেক্ট করা সিস্টেম ভয়েস: " +
+        (SoundEngine.selectedVoiceName.ifEmpty { "প্রিসেট বাজালেই সেরা মহিলা ভয়েস অটো বেছে নেবে" }) +
+        if (SoundEngine.voiceDataMissing)
+            "\n⚠️ বাংলা ভয়েস ডেটা ফোনে নেই — 'ভয়েস ডেটা ডাউনলোড' চেপে বাংলা (বাংলাদেশ) ভয়েস নামাও।"
+        else ""
 
     private fun switchRow(title: String, initial: Boolean, onChange: (Boolean) -> Unit): LinearLayout {
         val row = LinearLayout(this).apply {
@@ -889,7 +977,7 @@ class MainActivity : Activity() {
                         SoundEngine.presetId = pr.id; saveSettings(); vibrate()
                         LiveVoiceChanger.refreshPitch(); refresh()
                         SoundEngine.play(this@MainActivity,
-                            Clip("preview", pr.name, "কার্টুন", "হ্যালো! আমি " + pr.name + " স্টাইল ভয়েস!", "bn"))
+                            Clip("preview", pr.name, "কার্টুন", if (pr.female) "আসসালামু আলাইকুম। কেমন আছো তুমি? আমি " + pr.name + " কণ্ঠে কথা বলছি।" else "হ্যালো! আমি " + pr.name + " স্টাইল ভয়েস!", "bn"))
                     }
                 })
             }
@@ -901,7 +989,7 @@ class MainActivity : Activity() {
                     SoundEngine.presetId = p.id; saveSettings(); vibrate(); LiveVoiceChanger.refreshPitch(); refresh()
                     // preview in selected style
                     SoundEngine.play(this@MainActivity,
-                        Clip("preview", p.name, "কার্টুন", "হ্যালো! আমি " + p.name + " স্টাইল ভয়েস!", "bn"))
+                        Clip("preview", p.name, "কার্টুন", if (p.female) "আসসালামু আলাইকুম। কেমন আছো তুমি? আমি " + p.name + " কণ্ঠে কথা বলছি।" else "হ্যালো! আমি " + p.name + " স্টাইল ভয়েস!", "bn"))
                 }
             })
         }
@@ -1071,8 +1159,9 @@ class MainActivity : Activity() {
                 "৫) সার্চ, পছন্দ (লং-প্রেস) আর সাম্প্রতিক দিয়ে দ্রুত খুঁজো।\n" +
                 "৬) নিজের mp3/wav/ogg ক্লিপ যোগ করে .sfvoice প্যাক বানিয়ে শেয়ার করো।\n" +
                 "৭) 🔴 লাইভ ট্যাবে Live Voice: লিখে Speak, চেপে ধরে মাইকে বলা, আর Live Changer-এ নিজের গলা বদলে লাইভ শোনা যায় (হেডফোন ব্যবহার করো)।\n" +
-                "৮) 🎮 Game Mic Mode: গেমে মাইক ON রেখে বাবল থেকে Game Mic চালু করে স্বাভাবিকভাবে বলো — বদলানো ভয়েস স্পিকার দিয়ে বাজবে, গেমের মাইক সেটা ধরবে। স্পিকার খোলা রাখো, হেডফোন নয়।\n" +
-                "৯) বন্ধ করতে নোটিফিকেশনের Stop বা অ্যাপের বাটন ব্যবহার করো।\n\n" +
+                "৮) 📞 Call Mic: Messenger/WhatsApp/imo কলে স্পিকারফোন ON, হেডফোন ছাড়া, বাবল থেকে এক ট্যাপে Live Mic — মহিলা কণ্ঠ স্পিকার→মাইক পিকআপে অপর পাশে যাবে।\n" +
+                "৯) 🎮 Game Mic Mode: গেমে মাইক ON রেখে বাবল থেকে Game Mic চালু করে স্বাভাবিকভাবে বলো — বদলানো ভয়েস স্পিকার দিয়ে বাজবে, গেমের মাইক সেটা ধরবে। স্পিকার খোলা রাখো, হেডফোন নয়।\n" +
+                "১০) বন্ধ করতে নোটিফিকেশনের Stop বা অ্যাপের বাটন ব্যবহার করো।\n\n" +
                 "মনে রেখো: সাউন্ড স্পিকার দিয়ে বাজে। নন-রুট ফোনে কল/গেমের মাইক লাইনে সরাসরি অডিও পাঠানো যায় না — কাছের মাইক ধরলে শোনা যাবে, ফলাফল ডিভাইসভেদে বদলায়।"
             )
             .setPositiveButton("বুঝেছি", null).show()

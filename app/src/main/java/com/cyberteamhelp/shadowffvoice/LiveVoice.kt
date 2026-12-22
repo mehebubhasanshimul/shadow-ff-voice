@@ -41,6 +41,14 @@ object LiveVoiceChanger {
      *  This is acoustic pickup, NOT injection into the game mic uplink. */
     @Volatile var gameMicMode = false
         private set
+    /** Call Mic Mode (Messenger/WhatsApp/imo): same low-latency acoustic
+     *  path as Game Mic, tuned for speakerphone calls. NOT injection. */
+    @Volatile var callMicMode = false
+        private set
+    /** User gain for live output (0.5..2.5), persisted by UI. */
+    @Volatile var gain = 1.35f
+    /** Auto speaker volume percent in game/call mode. */
+    @Volatile var speakerPercent = 92
     // Session generation: a stopped session's thread may still be exiting
     // when a new one starts (stop -> start from Game Mic button). Its
     // cleanup must not kill the new session or restore its volume.
@@ -58,7 +66,7 @@ object LiveVoiceChanger {
 
     /** Returns false if the mic could not be opened (permission / busy). */
     @SuppressLint("MissingPermission")
-    fun start(ctx: Context, gameMic: Boolean = false): Boolean {
+    fun start(ctx: Context, gameMic: Boolean = false, callMic: Boolean = false): Boolean {
         if (running) return true
         // Wait briefly for a previous session to release mic/speaker,
         // otherwise AudioRecord can fail with "mic busy" on quick restart.
@@ -68,8 +76,9 @@ object LiveVoiceChanger {
         val effects = mutableListOf<android.media.audiofx.AudioEffect>()
         var savedMusicVolume = -1
         var audioManager: AudioManager? = null
-        gameMicMode = gameMic
-        pitchFactor = (SoundEngine.preset.pitch * SoundEngine.pitch).coerceIn(0.4f, 2.4f)
+        gameMicMode = gameMic || callMic
+        callMicMode = callMic
+        pitchFactor = livePitch()
         val sampleRate = 44100
         val minIn = AudioRecord.getMinBufferSize(
             sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
@@ -123,7 +132,7 @@ object LiveVoiceChanger {
                 audioManager = am
                 savedMusicVolume = am.getStreamVolume(AudioManager.STREAM_MUSIC)
                 val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-                am.setStreamVolume(AudioManager.STREAM_MUSIC, (max * 0.9f).toInt().coerceAtLeast(1), 0)
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, (max * speakerPercent / 100f).toInt().coerceAtLeast(1), 0)
             } catch (e: Exception) { }
             try { track.setVolume(1.0f) } catch (e: Exception) { }
         }
@@ -162,8 +171,18 @@ object LiveVoiceChanger {
         // restores the media volume it saved.
     }
 
-    fun refreshPitch() {
-        pitchFactor = (SoundEngine.preset.pitch * SoundEngine.pitch).coerceIn(0.4f, 2.4f)
+    fun refreshPitch() { pitchFactor = livePitch() }
+
+    /** Live pitch: female presets stay natural-human (max ~1.45) instead of
+     *  chipmunk; cartoon presets may go higher. */
+    private fun livePitch(): Float {
+        val base = SoundEngine.preset.pitch * SoundEngine.pitch
+        val cap = when (SoundEngine.presetId) {
+            "human_girl" -> 1.32f
+            "sweet_girl", "cute_girl" -> 1.5f
+            else -> 2.2f
+        }
+        return base.coerceIn(0.4f, cap)
     }
 
     /**
@@ -176,10 +195,13 @@ object LiveVoiceChanger {
         val ring = FloatArray(ringSize)
         var writePos = 0L
         val game = gameMicMode
-        val grain = if (game) 512 else 1024
+        val grain = if (game) 384 else 1024
         val hop = if (game) 128 else 256
-        val lag = if (game) 3072L else 6144L // game ~70 ms, normal ~140 ms
-        var gateGain = 0f // noise-gate smoothing (game mode)
+        val lag = if (game) 2048L else 6144L // call/game ~46 ms, normal ~140 ms
+        var gateGain = 0f // noise-gate smoothing (game/call mode)
+        var noiseFloor = 0.004f // adaptive gate floor
+        var lpState = 0f // formant-ish low-pass state (softens chipmunk edge)
+        val female = SoundEngine.preset.female
         var readPos = -lag
         val window = FloatArray(grain) { i ->
             (0.5 - 0.5 * cos(2.0 * PI * i / (grain - 1))).toFloat()
@@ -219,14 +241,23 @@ object LiveVoiceChanger {
                 // Noise gate (game mode): silence between words so the game
                 // mic does not pick up speaker hiss / feedback build-up.
                 if (game) {
-                    val target = if (level > 0.012f) 1f else 0f
-                    gateGain += (target - gateGain) * 0.25f
+                    // Adaptive gate: learn room noise, open only for speech.
+                    if (level < noiseFloor * 1.6f) noiseFloor += (level - noiseFloor) * 0.02f
+                    val threshold = maxOf(0.009f, noiseFloor * 2.6f)
+                    val target = if (level > threshold) 1f else 0f
+                    gateGain += (target - gateGain) * if (target > gateGain) 0.45f else 0.12f
                 } else gateGain = 1f
-                val gain = SoundEngine.volume * (if (game) 1.9f else 1.15f) * gateGain
+                val outGain = SoundEngine.volume * gain * (if (game) 1.55f else 1.0f) * gateGain
                 for (i in 0 until hop) {
                     // Overlapping Hann grains sum to ~2.0; scale down + soft clip.
-                    var v = ola[i] * 0.5f * gain
-                    v = v / (1f + abs(v) * (if (game) 0.55f else 0.35f))
+                    var v = ola[i] * 0.5f * outGain
+                    if (female) {
+                        // Formant-ish smoothing: gentle low-pass + presence
+                        // keeps shifted female voice human, not squeaky.
+                        lpState += (v - lpState) * 0.62f
+                        v = lpState * 0.82f + v * 0.38f
+                    }
+                    v = v / (1f + abs(v) * (if (game) 0.5f else 0.35f))
                     outBuf[i] = (v.coerceIn(-1f, 1f) * 32767f).toInt().toShort()
                 }
                 System.arraycopy(ola, hop, ola, 0, grain - hop)

@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
 import java.io.File
 import java.util.Locale
 
@@ -33,6 +34,14 @@ object SoundEngine {
     var presetId = "normal"
     var myVoiceGate = false
     var lastPlayed: String = ""
+    /** Name of the system voice actually selected (shown in Settings). */
+    @Volatile var selectedVoiceName: String = ""
+        private set
+    /** True when Bengali TTS data is missing on this phone. */
+    @Volatile var voiceDataMissing: Boolean = false
+        private set
+    @Volatile var ttsIsReady: Boolean = false
+        private set
     @Volatile var isPlaying = false
         private set
 
@@ -67,7 +76,14 @@ object SoundEngine {
         if (tts != null) return
         tts = TextToSpeech(ctx.applicationContext) { status ->
             ttsReady = status == TextToSpeech.SUCCESS
+            ttsIsReady = ttsReady
             ttsFailed = !ttsReady
+            if (ttsReady) try {
+                tts?.setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+            } catch (e: Exception) { }
             val p = pending; pending = null
             if (p != null) {
                 if (ttsReady) speakTextInternal(p.first, p.second, p.third)
@@ -164,44 +180,102 @@ object SoundEngine {
             lastTtsText = text; lastTtsLang = lang
             val locale = if (lang == "en") Locale.US else Locale("bn", "BD")
             val r = t.setLanguage(locale)
-            if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) t.setLanguage(Locale.US)
-            // Girl/cartoon presets: prefer a local female voice if the
-            // engine exposes one; other presets go back to the default
-            // voice for the language (no sticky female voice).
+            voiceDataMissing = (r == TextToSpeech.LANG_MISSING_DATA ||
+                r == TextToSpeech.LANG_NOT_SUPPORTED) && lang != "en"
+            if (voiceDataMissing) t.setLanguage(Locale.US)
+            // Pick the BEST system voice: for female presets score every
+            // voice (female markers, exact locale bn-BD/en-US, quality,
+            // local/offline preferred, not-installed rejected) instead of
+            // taking the first female-looking name.
             try {
-                val wantFemale = presetId in listOf("cute_girl", "sweet_girl", "baby", "cartoon_cat", "cartoon_mouse")
+                val wantFemale = preset.female
                 val voices = t.voices
-                if (voices != null) {
-                    val sameLang = voices.filter { it.locale.language == locale.language }
-                    val v = if (wantFemale) {
-                        sameLang.filter { !it.isNetworkConnectionRequired }.firstOrNull { isFemale(it.name) }
-                            ?: sameLang.firstOrNull { isFemale(it.name) }
-                    } else {
-                        sameLang.filter { !it.isNetworkConnectionRequired && !isFemale(it.name) }
-                            .firstOrNull() ?: sameLang.firstOrNull()
+                if (voices != null && voices.isNotEmpty()) {
+                    val v = voices.maxByOrNull { voiceScore(it, locale, wantFemale) }
+                    if (v != null && voiceScore(v, locale, wantFemale) > 0) {
+                        t.voice = v
+                        selectedVoiceName = v.name + " (" + v.locale.toLanguageTag() + ")"
                     }
-                    if (v != null) t.voice = v
                 }
             } catch (e: Exception) { }
             t.setPitch((preset.pitch * pitch).coerceIn(0.3f, 2.5f))
             t.setSpeechRate((preset.rate * rate).coerceIn(0.4f, 2.0f))
             val params = Bundle().apply { putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, volume) }
-            // TTS engines reject very long utterances; speak in chunks.
-            val chunks = chunkText(text)
+            // Natural delivery: sentence chunks with a short silence between
+            // them (SSML-like pauses) instead of one robotic run-on.
+            val chunks = chunkText(naturalize(text))
             chunksLeft = chunks.size
             setPlaying(true)
             chunks.forEachIndexed { i, chunk ->
                 val mode = if (i == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-                val r = t.speak(chunk, mode, params, utteranceId + "_" + i)
-                if (r == TextToSpeech.ERROR) { chunksLeft = 0; setPlaying(false) }
+                val rr = t.speak(chunk, mode, params, utteranceId + "_" + i)
+                if (rr == TextToSpeech.ERROR) { chunksLeft = 0; setPlaying(false) }
+                if (i < chunks.size - 1) {
+                    try { t.playSilentUtterance(190L, TextToSpeech.QUEUE_ADD, "pause_" + i) }
+                    catch (e: Exception) { }
+                }
             }
     }
 
-    private fun isFemale(name: String): Boolean =
-        name.contains("female", true) || name.contains("f00", true) ||
-        name.contains("-f-", true) || name.contains("woman", true)
+    /** Score a system TTS voice for our purpose; higher = better. */
+    private fun voiceScore(v: Voice, locale: Locale, wantFemale: Boolean): Int {
+        val feats = try { v.features } catch (e: Exception) { null }
+        if (feats != null && feats.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)) return -1000
+        var score = 0
+        val name = v.name.lowercase()
+        // Language match is the biggest factor.
+        when {
+            v.locale.language == locale.language && v.locale.country == locale.country -> score += 60
+            v.locale.language == locale.language -> score += 45
+            v.locale.language == "en" -> score += 8
+            else -> return -500
+        }
+        val female = isFemale(name)
+        if (wantFemale) score += if (female) 50 else -35
+        else score += if (female) -10 else 15
+        // Prefer offline/local voices: instant, works in calls/games.
+        if (!v.isNetworkConnectionRequired) score += 18 else score -= 12
+        // Engine-reported quality (100..500) and latency.
+        score += (try { v.quality } catch (e: Exception) { 300 }) / 25
+        score -= (try { v.latency } catch (e: Exception) { 300 }) / 60
+        if (name.contains("local")) score += 6
+        return score
+    }
+
+    /** Add natural pauses/punctuation so TTS does not sound robotic. */
+    private fun naturalize(text: String): String {
+        var t = text.trim().replace(Regex("\\s+"), " ")
+        // Short breath after commas/semicolons, longer after sentence ends.
+        t = t.replace(",", ", ").replace(";", "; ")
+        if (t.isNotEmpty() && t.last() !in ".!?।…") t += "।"
+        return t
+    }
+
+    /** Speak a natural female-voice test sentence (Settings/Voice tab). */
+    fun previewFemaleVoice(ctx: Context) {
+        val old = presetId
+        presetId = "human_girl"
+        speakText(ctx, "আসসালামু আলাইকুম। আমি তোমার অরিজিনাল হিউম্যান মহিলা কণ্ঠ। কেমন শোনাচ্ছে, বলো তো?")
+        presetId = old
+    }
+
+    private fun isFemale(name: String): Boolean {
+        val n = name.lowercase()
+        return n.contains("female") || n.contains("woman") || n.contains("girl") ||
+            n.contains("#f") || n.contains("-f-") || n.contains("_f_") ||
+            n.contains("f00") || n.contains("f01") || n.contains("f02") ||
+            // Well-known Google female voice codes (en-us-x-sfg/tpf/iod etc.)
+            n.contains("sfg") || n.contains("tpf") || n.contains("iod") ||
+            n.contains("bda") || n.contains("bnf")
+    }
 
     private fun chunkText(text: String, max: Int = 900): List<String> {
+        // Sentence-level chunks give natural pauses between sentences.
+        if (text.length <= max) {
+            val parts = text.split(Regex("(?<=[.!?।])\\s+")).map { it.trim() }.filter { it.isNotEmpty() }
+            if (parts.size > 1) return parts
+            return listOf(text)
+        }
         if (text.length <= max) return listOf(text)
         val out = mutableListOf<String>()
         var rest = text

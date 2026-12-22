@@ -25,18 +25,22 @@ data class Clip(
 /** Original style presets (pitch/rate only) — no copyrighted character voices or clips. */
 data class VoicePreset(
     val id: String, val name: String, val emoji: String,
-    val pitch: Float, val rate: Float, val desc: String
+    val pitch: Float, val rate: Float, val desc: String,
+    val female: Boolean = false
 )
 
 object Presets {
     val all = listOf(
         VoicePreset("normal", "Normal", "🎤", 1.0f, 1.0f, "সাধারণ ভয়েস"),
-        VoicePreset("cute_girl", "Cute Girl", "👧", 1.65f, 1.05f, "মিষ্টি মেয়ে স্টাইল"),
-        VoicePreset("sweet_girl", "Sweet Girl", "💖", 1.4f, 0.92f, "নরম মিষ্টি মেয়ে স্টাইল"),
-        VoicePreset("cartoon_cat", "Cartoon Cat", "🐱", 1.85f, 1.2f, "মজার বিড়াল কার্টুন স্টাইল"),
-        VoicePreset("cartoon_mouse", "Cartoon Mouse", "🐭", 2.1f, 1.3f, "চিকন ইঁদুর কার্টুন স্টাইল"),
+        // Original human female: best system female voice + gentle pitch so it
+        // sounds like a real woman speaking, not chipmunk/cartoon.
+        VoicePreset("human_girl", "Human Girl", "👩", 1.12f, 0.97f, "অরিজিনাল হিউম্যান মহিলা কণ্ঠ — স্বাভাবিক ও পরিষ্কার", true),
+        VoicePreset("cute_girl", "Cute Girl", "👧", 1.38f, 1.02f, "মিষ্টি মেয়ে স্টাইল", true),
+        VoicePreset("sweet_girl", "Sweet Girl", "💖", 1.24f, 0.94f, "নরম মিষ্টি মেয়ে স্টাইল", true),
+        VoicePreset("cartoon_cat", "Cartoon Cat", "🐱", 1.7f, 1.15f, "মজার বিড়াল কার্টুন স্টাইল", true),
+        VoicePreset("cartoon_mouse", "Cartoon Mouse", "🐭", 1.95f, 1.25f, "চিকন ইঁদুর কার্টুন স্টাইল", true),
         VoicePreset("funny_uncle", "Funny Uncle", "👴", 0.75f, 0.88f, "গ্রামের মজার চাচা স্টাইল"),
-        VoicePreset("baby", "Baby Cute", "👶", 1.95f, 0.95f, "বেবি কিউট স্টাইল"),
+        VoicePreset("baby", "Baby Cute", "👶", 1.8f, 0.95f, "বেবি কিউট স্টাইল", true),
         VoicePreset("robot", "Robot", "🤖", 0.65f, 0.85f, "রোবট স্টাইল"),
         VoicePreset("deep", "Deep Villain", "😈", 0.5f, 0.88f, "গভীর ভিলেন স্টাইল"),
         VoicePreset("hero", "Hero", "🦸", 0.9f, 1.02f, "হিরো স্টাইল")

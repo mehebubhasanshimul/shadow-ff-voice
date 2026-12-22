@@ -92,6 +92,13 @@ class OverlayService : Service() {
         super.onDestroy()
     }
 
+    private fun updateNotification() {
+        try {
+            val nm = getSystemService(NotificationManager::class.java)
+            nm.notify(NOTIF_ID, buildNotification())
+        } catch (e: Exception) { }
+    }
+
     private fun buildNotification(): Notification {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
@@ -106,8 +113,8 @@ class OverlayService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         return Notification.Builder(this, CHANNEL)
-            .setContentTitle("Shadow FF Voice চলছে 🎤")
-            .setContentText("ফ্লোটিং বাবল থেকে সাউন্ড বাজাও — গেম/কল/Messenger/imo/WhatsApp")
+            .setContentTitle(if (LiveVoiceChanger.running) "🔴 Live Mic চলছে — Shadow FF Voice" else "Shadow FF Voice চলছে 🎤")
+            .setContentText(if (LiveVoiceChanger.running) "মহিলা কণ্ঠ লাইভ — বন্ধ করতে Stop চাপো (স্পিকার→মাইক পিকআপ)" else "ফ্লোটিং বাবল থেকে সাউন্ড বাজাও — গেম/কল/Messenger/imo/WhatsApp")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentIntent(openIntent)
             .addAction(Notification.Action.Builder(null, "Stop", stopIntent).build())
@@ -221,7 +228,11 @@ class OverlayService : Service() {
     }
 
     private fun hidePanel() {
-        LiveVoiceChanger.stop()
+        // Closing the panel during a call must NOT kill Live Mic — user
+        // stops it from the chip/notification Stop. Only stop the plain
+        // changer preview.
+        if (!LiveVoiceChanger.callMicMode && !LiveVoiceChanger.gameMicMode)
+            LiveVoiceChanger.stop()
         try { holdToTalk?.cancel() } catch (e: Exception) { }
         panel?.let { try { wm.removeView(it) } catch (e: Exception) { } }
         panel = null; wave = null
@@ -267,6 +278,47 @@ class OverlayService : Service() {
         header.addView(Ui.chip(this, "⏹ Stop", false).apply { setOnClickListener { SoundEngine.stop() } })
         header.addView(Ui.chip(this, "✖ বন্ধ", false).apply { setOnClickListener { hidePanel() } })
         root.addView(header)
+
+        // One-tap Call Mic for Messenger/WhatsApp/imo (no digging in menus)
+        val callStatus = Ui.label(this, "", 11f, Ui.GOLD)
+        val callRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, Ui.dp(this@OverlayService, 8), 0, 0)
+        }
+        val callChip = Ui.chip(this,
+            if (LiveVoiceChanger.running && LiveVoiceChanger.callMicMode) "🔴 Live Mic বন্ধ" else "📞 Live Mic (Messenger/WhatsApp)",
+            LiveVoiceChanger.running && LiveVoiceChanger.callMicMode)
+        callChip.setOnClickListener {
+            if (LiveVoiceChanger.running && LiveVoiceChanger.callMicMode) {
+                LiveVoiceChanger.stop(); updateNotification()
+                callChip.text = "📞 Live Mic (Messenger/WhatsApp)"
+                callStatus.text = "Call Mic বন্ধ।"
+            } else if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                callStatus.text = "⚠️ আগে অ্যাপ খুলে লাইভ ট্যাবে মাইক পারমিশন দাও"
+            } else {
+                // Default to natural human female voice for calls if a
+                // non-female preset is selected.
+                if (!SoundEngine.preset.female) {
+                    SoundEngine.presetId = "human_girl"
+                    getSharedPreferences("cth", MODE_PRIVATE).edit()
+                        .putString("preset", "human_girl").putString("effect", "human_girl").apply()
+                }
+                SoundEngine.stop(); LiveVoiceChanger.stop()
+                startForegroundWithType()
+                if (LiveVoiceChanger.start(this@OverlayService, true, true)) {
+                    updateNotification()
+                    callChip.text = "🔴 Live Mic বন্ধ"
+                    callStatus.text = "📞 LIVE — স্পিকারফোন ON, হেডফোন ছাড়া, " +
+                        SoundEngine.preset.name + " কণ্ঠ স্পিকার→মাইক পিকআপে যাবে"
+                    wave?.playing = true
+                } else callStatus.text = "⚠️ মাইক খোলা যায়নি — কল অ্যাপ মাইক ধরে রাখতে পারে, আবার চেষ্টা করো"
+            }
+        }
+        callRow.addView(callChip)
+        callRow.addView(Ui.label(this, "স্পিকারফোন ON রাখো", 11f, Ui.MUTED).apply {
+            setPadding(Ui.dp(this@OverlayService, 8), 0, 0, 0) })
+        root.addView(callRow)
+        root.addView(callStatus)
 
         // Wave visualizer
         wave = WaveView(this).apply {
